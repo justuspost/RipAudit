@@ -198,6 +198,18 @@ class WebTests(unittest.TestCase):
         self.client = TestClient(main.app)
         self.auth = ("admin", "correct-horse")
 
+    def test_connection_result_sits_beside_its_button(self):
+        page = self.client.get("/settings?tested=tmdb", auth=self.auth)
+        self.assertEqual(page.status_code, 200)
+        self.assertLess(
+            page.text.index("Test TMDB"),
+            page.text.index("TMDB connection succeeded."),
+        )
+        self.assertNotIn(
+            'role="status">TMDB connection succeeded.',
+            page.text.split("Connection tests")[0],
+        )
+
     def test_health_has_no_secrets(self):
         response = self.client.get("/health")
         self.assertEqual(response.status_code, 200)

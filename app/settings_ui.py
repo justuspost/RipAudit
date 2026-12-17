@@ -29,20 +29,10 @@ def install(app, require_login, render, parse_fields, csrf_token):
                 '<div class="banner" role="status">Password changed. '
                 "Your browser may keep the old password until you sign in again.</div>"
             )
-        if request.query_params.get("tested") == "plex":
-            notices.append(
-                '<div class="banner" role="status">Plex connection succeeded.</div>'
-            )
-        if request.query_params.get("tested") == "tmdb":
-            notices.append(
-                '<div class="banner" role="status">TMDB connection succeeded.</div>'
-            )
         error = request.query_params.get("error", "")
         messages = {
             "save": "Settings were not saved. Check the URL, library IDs, and token format.",
             "password": "Password was not changed. Check the current password and the new password.",
-            "plex": "Plex connection failed. The saved URL or token was rejected or unreachable.",
-            "tmdb": "TMDB connection failed. The saved token was rejected or TMDB was unreachable.",
             "busy": "A scan is active. Wait for it to finish, then reload Settings.",
             "config": "Configuration could not be saved. Check that /config is writable.",
         }
@@ -69,6 +59,25 @@ def install(app, require_login, render, parse_fields, csrf_token):
         port = escape(os.environ.get("RIPAUDIT_PORT", "8787"))
         plex_status = "Configured" if current["plex_token_configured"] else "Not configured"
         tmdb_status = "Configured" if current["tmdb_token_configured"] else "Not configured"
+        tested = request.query_params.get("tested", "")
+
+        def test_result(provider, success, failure):
+            if tested == provider:
+                return f'<span class="test-result" role="status">{escape(success)}</span>'
+            if error == provider:
+                return f'<span class="test-result bad" role="alert">{escape(failure)}</span>'
+            return ""
+
+        plex_result = test_result(
+            "plex",
+            "Plex connection succeeded.",
+            "Plex connection failed. The saved URL or token was rejected or unreachable.",
+        )
+        tmdb_result = test_result(
+            "tmdb",
+            "TMDB connection succeeded.",
+            "TMDB connection failed. The saved token was rejected or TMDB was unreachable.",
+        )
         missing = (
             "<p>No configuration is stored yet. Enter the Plex and TMDB values to create it.</p>"
             if not configured
@@ -117,16 +126,18 @@ def install(app, require_login, render, parse_fields, csrf_token):
                 <h2>Connection tests</h2>
                 <p class="lead">These use the saved credentials, not unsaved replacements.</p>
               </div>
-              <div class="panel inline-actions">
-                <form method="post" action="/settings/test">
+              <div class="panel">
+                <form class="test-line" method="post" action="/settings/test">
                   <input type="hidden" name="token" value="{token}">
                   <input type="hidden" name="provider" value="plex">
                   <button class="secondary" type="submit" {disabled}>Test Plex</button>
+                  {plex_result}
                 </form>
-                <form method="post" action="/settings/test">
+                <form class="test-line" method="post" action="/settings/test">
                   <input type="hidden" name="token" value="{token}">
                   <input type="hidden" name="provider" value="tmdb">
                   <button class="secondary" type="submit" {disabled}>Test TMDB</button>
+                  {tmdb_result}
                 </form>
               </div>
             </section>
