@@ -1,0 +1,31 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>RipAudit</Name>
+  <Repository>ghcr.io/justuspost/ripaudit:0.2.0</Repository>
+  <Registry>https://github.com/justuspost/RipAudit</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/justuspost/RipAudit/issues</Support>
+  <Project>https://github.com/justuspost/RipAudit</Project>
+  <Overview>RipAudit compares each Plex movie version with the TMDB runtime and lists possible short rips, long or different cuts, missing expected runtimes, and file-check errors. It does not modify media. A runtime match is not proof that a rip is complete.&#xD;
+&#xD;
+This is not an Unraid Community Applications listing. Install from the repository documentation if the image has not been published yet.&#xD;
+&#xD;
+First run: open the WebUI. If no account exists, read the setup token from appdata/ripaudit/config/setup-token.</Overview>
+  <Category>Tools:Utilities MediaApp:Video</Category>
+  <WebUI>http://[IP]:[PORT:8787]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/justuspost/RipAudit/main/unraid/ripaudit.xml</TemplateURL>
+  <ExtraParams/>
+  <PostArgs/>
+  <Beta>true</Beta>
+  <Requires>Plex Media Server and a TMDB API Read Access Token. Mount media read-only. Plex file paths must be visible inside the container under /data.</Requires>
+  <Config Name="WebUI Port" Target="8787" Default="8787" Mode="tcp" Description="Host port for the RipAudit web interface. The application listens on 8787 inside the container." Type="Port" Display="always" Required="true" Mask="false">8787</Config>
+  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/ripaudit/config" Mode="rw" Description="Plex and TMDB settings, password hash, and first-run setup token." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/ripaudit/config</Config>
+  <Config Name="State" Target="/state" Default="/mnt/user/appdata/ripaudit/state" Mode="rw" Description="Scan database and manual validation checks. Back this folder up." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/ripaudit/state</Config>
+  <Config Name="Reports" Target="/reports" Default="/mnt/user/appdata/ripaudit/reports" Mode="ro" Description="Existing CSV reports. RipAudit reads this folder; it does not need write access." Type="Path" Display="always" Required="false" Mask="false">/mnt/user/appdata/ripaudit/reports</Config>
+  <Config Name="Media" Target="/data" Default="/mnt/user/media" Mode="ro" Description="Movie files, mounted read-only. Plex must report file paths that exist under /data in this container." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/media</Config>
+  <Config Name="Time zone" Target="TZ" Default="America/Chicago" Mode="" Description="Container time zone." Type="Variable" Display="advanced" Required="false" Mask="false">America/Chicago</Config>
+  <Config Name="Web port" Target="RIPAUDIT_PORT" Default="8787" Mode="" Description="Port the application listens on inside the container. Match the container side of the published port. Changing the host port is done in the WebUI Port setting above." Type="Variable" Display="advanced" Required="false" Mask="false">8787</Config>
+</Container>
