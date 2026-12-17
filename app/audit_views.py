@@ -189,14 +189,20 @@ def install(app, require_login, render, parse_fields, csrf_token):
             if category(row) == "gaps" and validations.identity(row) in validated
         )
         open_gaps = counts["gaps"] - validated_gaps
-        summary = (
-            "<p>"
-            f'<a href="/">Gaps: {open_gaps}</a> | '
-            f'<a href="/inventory">Inventory: {len(rows)}</a> | '
-            f'<a href="/not-found">Not found: {counts["not-found"]}</a> | '
-            f'<a href="/errors">Errors &amp; warnings: {counts["errors"]}</a>'
-            "</p>"
+        show_validated = request.query_params.get("show_validated") == "1"
+        cards = (
+            ("/", "Open gaps", open_gaps, section == "gaps" and not show_validated),
+            ("/inventory", "Inventory", len(rows), section == "inventory"),
+            ("/not-found", "Not found", counts["not-found"], section == "not-found"),
+            ("/errors", "Errors", counts["errors"], section == "errors"),
         )
+        summary = '<div class="counts">'
+        for href, label, count, selected in cards:
+            summary += (
+                f'<a class="count{" selected" if selected else ""}" href="{href}">'
+                f"<small>{label}</small><span class=\"num\">{count}</span></a>"
+            )
+        summary += "</div>"
         descriptions = {
             "gaps": (
                 "Runtime differences requiring review, "
@@ -214,7 +220,6 @@ def install(app, require_login, render, parse_fields, csrf_token):
                 "measured runtime gaps."
             ),
         }
-        show_validated = request.query_params.get("show_validated") == "1"
         query = request.query_params.get("q", "").strip()
         selected = selected_rows(rows, section, validated, show_validated)
         if query:
@@ -244,56 +249,44 @@ def install(app, require_login, render, parse_fields, csrf_token):
         current_page = max(1, min(current_page, pages))
         start = (current_page - 1) * size
         notice = (
-            '<div class="ok" role="status">Validation saved. '
-            "A checked movie stays in the inventory. Open gaps hide it "
-            "until the file identity changes or you clear the check.</div>"
+            '<div class="banner" role="status">Validation saved. '
+            "Open gaps hide it until the file changes or you clear the check.</div>"
             if request.query_params.get("validated") == "1"
             else ""
         )
-        validated_toggle = ""
-        if section == "gaps":
-            if show_validated:
-                validated_toggle = (
-                    f'<p><a href="/">Hide {validated_gaps} validated gaps</a></p>'
-                )
-            else:
-                validated_toggle = (
-                    f'<p><a href="/?show_validated=1">Show {validated_gaps} '
-                    "validated gaps</a></p>"
-                )
+        if section == "gaps" and show_validated:
+            toggle = f'<a href="/">Hide {validated_gaps} validated</a>'
+        elif section == "gaps":
+            toggle = f'<a href="/?show_validated=1">Show {validated_gaps} validated</a>'
+        else:
+            toggle = ""
         content = (
             f"<h1>{titles[section]}</h1>"
-            f"{notice}"
-            f"<p>{descriptions[section]}</p>"
-            f"{summary}{validated_toggle}"
-            f'<p>Latest completed full scan: '
-            f'<a href="/jobs/{text(job["id"])}">'
-            f'{text(job["finished_at"])}</a>. '
-            "Five-movie tests do not replace this inventory. "
-            '<a href="/inventory.csv">Download this scan as CSV</a>.</p>'
-            '<form method="get">'
+            f'<p class="finding">{descriptions[section]}</p>'
+            f"{notice}{summary}"
+            '<div class="toolbar"><form method="get">'
             + (
                 '<input type="hidden" name="show_validated" value="1">'
                 if show_validated
                 else ""
             )
             + f'<input name="q" value="{text(query)}" '
-            'placeholder="Search title, year, edition or status"> '
-            '<button type="submit">Search</button> '
-            f'<a href="{text(request.url.path)}">Clear</a>'
+            'placeholder="Search title, year or edition" aria-label="Search"> '
+            '<button class="secondary" type="submit">Search</button>'
             "</form>"
-            f"<p>{len(selected)} matching result rows. "
-            "A movie with multiple versions can have multiple rows.</p>"
+            f'<p class="meta">{len(selected)} rows'
+            f"{(' · ' + toggle) if toggle else ''}"
+            f' · <a href="/jobs/{text(job["id"])}">Full scan {text(str(job["finished_at"])[:16].replace("T", " "))}</a>'
+            ' · <a href="/inventory.csv">CSV</a></p></div>'
         )
         if not selected:
-            content += "<p>No results in this view.</p>"
+            content += '<p class="empty">No titles in this view.</p>'
         else:
             content += (
-                '<div class="table"><table><thead><tr>'
-                "<th>Validated</th><th>Title</th><th>Year</th>"
-                "<th>Edition / version</th><th>Status</th>"
-                "<th>Measured min</th><th>Expected min</th>"
-                "<th>Difference min</th><th>Evidence</th>"
+                '<div class="table-wrap"><table><thead><tr>'
+                "<th>Title</th><th>Result</th>"
+                '<th class="num">Measured</th><th class="num">Expected</th>'
+                '<th class="num">Difference</th><th>Good to go</th>'
                 "</tr></thead><tbody>"
             )
             for row in selected[start : start + size]:
@@ -311,53 +304,70 @@ def install(app, require_login, render, parse_fields, csrf_token):
                         item if isinstance(item, str) else json.dumps(item)
                         for item in files
                     )
+                fill = 0
+                bar_class = "runtime"
+                if actual is not None and expected not in (None, 0):
+                    fill = max(0, min(100, round(actual / expected * 100)))
+                    if status == "SHORT_REVIEW":
+                        bar_class = "runtime short"
+                    elif status == "LONG_OR_DIFFERENT_CUT":
+                        bar_class = "runtime long"
+                        fill = 100
+                pill = "pill"
+                if status == "SHORT_REVIEW":
+                    pill = "pill short"
+                elif status in {"FILE_CHECK_ERROR", "PROBE_WARNING_REVIEW", "PLEX_ERROR", "TMDB_LOOKUP_ERROR", "DATA_ERROR"}:
+                    pill = "pill bad"
+                diff_class = "num diff short" if status == "SHORT_REVIEW" else "num"
+                edition = text(row.get("edition", ""))
+                version = text(row.get("version", ""))
+                measured_label = minutes(row.get("actual_minutes"))
+                expected_label = minutes(row.get("expected_minutes"))
+                runtime_label = (
+                    f"{measured_label} of {expected_label} min"
+                    if measured_label != "—" and expected_label != "—"
+                    else ""
+                )
+                sub = " · ".join(
+                    part for part in (
+                        text(row.get("year", "")),
+                        edition,
+                        f"Version {version}" if version else "",
+                        runtime_label,
+                    ) if part
+                )
                 evidence = (
-                    "<details><summary>Details</summary>"
+                    "<details><summary>File</summary>"
                     f"<p>{text(row.get('note', ''))}</p>"
-                    f"<p>TMDB ID: {text(row.get('tmdb_id', ''))}</p>"
                     f'<pre>{text(files)}</pre>'
                     "</details>"
                 )
                 row_identity = validations.identity(row)
                 checked = "checked" if row_identity in validated else ""
-                replacement = (
-                    "This check is tied to the measured file identity."
-                    if row.get("file_fingerprint")
-                    else (
-                        "This saved result has no file size or time. "
-                        "The check applies to this result. The next scan "
-                        "records file identity, and a replaced file returns "
-                        "to review."
-                    )
-                )
                 next_url = request.url.path
                 if request.url.query:
                     next_url += "?" + request.url.query
                 content += (
-                    "<tr><td>"
-                    '<form method="post" action="/validations">'
+                    "<tr>"
+                    f'<td class="title-cell"><strong>{text(row.get("title", ""))}</strong>'
+                    f'<span class="sub">{sub}</span>'
+                    f'<span class="{bar_class}" style="--fill:{fill}%"><i></i></span>'
+                    f"{evidence}</td>"
+                    f'<td><span class="{pill}">{text(LABELS.get(status, status))}</span></td>'
+                    f'<td class="num" data-label="Measured">{minutes(row.get("actual_minutes"))}</td>'
+                    f'<td class="num" data-label="Expected">{minutes(row.get("expected_minutes"))}</td>'
+                    f'<td class="{diff_class}" data-label="Difference">{difference}</td>'
+                    '<td><form class="row-action" method="post" action="/validations">'
                     f'<input type="hidden" name="token" value="{text(csrf_token)}">'
                     f'<input type="hidden" name="identity" value="{text(row_identity)}">'
                     f'<input type="hidden" name="next" value="{text(next_url)}">'
                     '<input type="hidden" name="validated" value="0">'
                     f'<label class="check"><input type="checkbox" name="validated" value="1" {checked} '
-                    'onchange="this.form.submit()"> Validated — good to go</label>'
-                    '<button type="submit">Save</button>'
-                    f"<small>{replacement}</small>"
-                    "</form></td>"
-                    f"<td>{text(row.get('title', ''))}</td>"
-                    f"<td>{text(row.get('year', ''))}</td>"
-                    f"<td>{text(row.get('edition', ''))}<br>Version {text(row.get('version', ''))}</td>"
-                    f"<td>{text(LABELS.get(status, status))}</td>"
-                    f"<td>{minutes(row.get('actual_minutes'))}</td>"
-                    f"<td>{minutes(row.get('expected_minutes'))}</td>"
-                    f"<td>{difference}</td><td>{evidence}</td></tr>"
+                    'onchange="this.form.submit()" aria-label="Validated — good to go"> Good to go</label>'
+                    '<button class="quiet" type="submit">Save</button>'
+                    "</form></td></tr>"
                 )
-            content += (
-                "</tbody></table></div>"
-                "<p>Difference = measured minus expected: "
-                "negative means shorter; positive means longer.</p>"
-            )
+            content += "</tbody></table></div>"
 
         def link(page_number, label):
             params = {"q": query, "page": page_number}
@@ -368,11 +378,11 @@ def install(app, require_login, render, parse_fields, csrf_token):
                 f"{label}</a>"
             )
 
-        content += f"<p>Page {current_page} of {pages}"
+        content += f'<p class="pager"><span>{start + 1 if selected else 0}–{min(start + size, len(selected))} of {len(selected)}</span>'
         if current_page > 1:
-            content += " | " + link(current_page - 1, "Previous")
+            content += link(current_page - 1, "Previous")
         if current_page < pages:
-            content += " | " + link(current_page + 1, "Next")
+            content += link(current_page + 1, "Next")
         content += "</p>"
         return render(content)
 

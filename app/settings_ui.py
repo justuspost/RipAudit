@@ -21,24 +21,21 @@ def install(app, require_login, render, parse_fields, csrf_token):
         notices = []
         if request.query_params.get("saved") == "1":
             notices.append(
-                '<div class="ok" role="status">Settings saved successfully. '
+                '<div class="banner" role="status">Settings saved successfully. '
                 "The next scan will use the new configuration.</div>"
             )
         if request.query_params.get("password") == "1":
             notices.append(
-                '<div class="ok" role="status">Password changed. '
-                "Your browser may keep the old password until you sign in again "
-                "or clear the saved login.</div>"
+                '<div class="banner" role="status">Password changed. '
+                "Your browser may keep the old password until you sign in again.</div>"
             )
         if request.query_params.get("tested") == "plex":
             notices.append(
-                '<div class="ok" role="status">Plex connection succeeded. '
-                "This checked the saved token, not an unsaved replacement.</div>"
+                '<div class="banner" role="status">Plex connection succeeded.</div>'
             )
         if request.query_params.get("tested") == "tmdb":
             notices.append(
-                '<div class="ok" role="status">TMDB connection succeeded. '
-                "This checked the saved token, not an unsaved replacement.</div>"
+                '<div class="banner" role="status">TMDB connection succeeded.</div>'
             )
         error = request.query_params.get("error", "")
         messages = {
@@ -50,7 +47,7 @@ def install(app, require_login, render, parse_fields, csrf_token):
             "config": "Configuration could not be saved. Check that /config is writable.",
         }
         if error in messages:
-            notices.append(f'<div class="bad" role="alert">{messages[error]}</div>')
+            notices.append(f'<div class="banner bad" role="alert">{messages[error]}</div>')
 
         try:
             current = settings_store.public_summary()
@@ -84,62 +81,85 @@ def install(app, require_login, render, parse_fields, csrf_token):
         )
         return render(
             f"""
+            <div class="settings">
             <h1>Settings</h1>
+            <p class="finding">Connections, the admin password, and where this container listens.</p>
             {''.join(notices)}{missing}{busy_notice}
-            <form method="post" action="/settings/save" autocomplete="off">
-              <input type="hidden" name="token" value="{token}">
-              <fieldset {disabled}>
-                <legend>Plex</legend>
-                <label>Server URL
-                  <input name="plex_url" type="url" required value="{url}">
+            <section class="setting">
+              <div>
+                <h2>Plex and TMDB</h2>
+                <p class="lead">Blank token fields keep the stored credential. Tokens are never sent back to the browser.</p>
+              </div>
+              <form class="panel" method="post" action="/settings/save" autocomplete="off">
+                <input type="hidden" name="token" value="{token}">
+                <fieldset {disabled}>
+                  <label>Plex URL
+                    <input name="plex_url" type="url" required value="{url}">
+                  </label>
+                  <label>Movie library IDs
+                    <input name="library_ids" required value="{libraries}">
+                  </label>
+                  <p class="status-line">Plex token: {plex_status}</p>
+                  <label>Replacement Plex token
+                    <input name="plex_token" type="password" autocomplete="new-password">
+                  </label>
+                  <p class="status-line">TMDB token: {tmdb_status}</p>
+                  <label>Replacement TMDB token
+                    <input name="tmdb_token" type="password" autocomplete="new-password">
+                  </label>
+                  <p class="hint">Saving checks the format. Test the saved credentials separately.</p>
+                  <button class="primary" type="submit">Save settings</button>
+                </fieldset>
+              </form>
+            </section>
+            <section class="setting">
+              <div>
+                <h2>Connection tests</h2>
+                <p class="lead">These use the saved credentials, not unsaved replacements.</p>
+              </div>
+              <div class="panel inline-actions">
+                <form method="post" action="/settings/test">
+                  <input type="hidden" name="token" value="{token}">
+                  <input type="hidden" name="provider" value="plex">
+                  <button class="secondary" type="submit" {disabled}>Test Plex</button>
+                </form>
+                <form method="post" action="/settings/test">
+                  <input type="hidden" name="token" value="{token}">
+                  <input type="hidden" name="provider" value="tmdb">
+                  <button class="secondary" type="submit" {disabled}>Test TMDB</button>
+                </form>
+              </div>
+            </section>
+            <section class="setting">
+              <div>
+                <h2>Password</h2>
+                <p class="lead">The username stays admin. At least 8 characters, no spaces.</p>
+              </div>
+              <form class="panel" method="post" action="/settings/password" autocomplete="off">
+                <input type="hidden" name="token" value="{token}">
+                <label>Current password
+                  <input name="current_password" type="password" autocomplete="current-password" required>
                 </label>
-                <label>Movie library IDs, separated by commas
-                  <input name="library_ids" required value="{libraries}">
+                <label>New password
+                  <input name="new_password" type="password" autocomplete="new-password" required>
                 </label>
-                <p>Plex token: {plex_status}</p>
-                <label>Replacement Plex token
-                  <input name="plex_token" type="password" autocomplete="new-password">
+                <label>Confirm new password
+                  <input name="confirm_password" type="password" autocomplete="new-password" required>
                 </label>
-                <h2>TMDB</h2>
-                <p>API Read Access Token: {tmdb_status}</p>
-                <label>Replacement TMDB token
-                  <input name="tmdb_token" type="password" autocomplete="new-password">
-                </label>
-                <p>Leave token fields blank to keep existing credentials. Stored tokens are never returned in this form.</p>
-                <p>Saving checks the format only. Use the test buttons to check the saved credentials.</p>
-                <button type="submit">Save settings</button>
-              </fieldset>
-            </form>
-            <form method="post" action="/settings/test">
-              <input type="hidden" name="token" value="{token}">
-              <input type="hidden" name="provider" value="plex">
-              <button type="submit" {disabled}>Test saved Plex connection</button>
-            </form>
-            <form method="post" action="/settings/test">
-              <input type="hidden" name="token" value="{token}">
-              <input type="hidden" name="provider" value="tmdb">
-              <button type="submit" {disabled}>Test saved TMDB connection</button>
-            </form>
-            <h2>Account</h2>
-            <form method="post" action="/settings/password" autocomplete="off">
-              <input type="hidden" name="token" value="{token}">
-              <label>Current password
-                <input name="current_password" type="password" autocomplete="current-password" required>
-              </label>
-              <label>New password
-                <input name="new_password" type="password" autocomplete="new-password" required>
-              </label>
-              <label>Confirm new password
-                <input name="confirm_password" type="password" autocomplete="new-password" required>
-              </label>
-              <p>Username remains admin. The new password must be at least 8 characters and contain no spaces.</p>
-              <button type="submit">Change password</button>
-            </form>
-            <h2>Network</h2>
-            <p>This container is listening on port {port}. The host port is set by Docker or the Unraid template, not by this page.</p>
-            <p>To change the host port, edit the container's published port and apply the update. That recreates the container. RipAudit does not change its own Docker settings.</p>
-            <h2>Other metadata providers</h2>
-            <p>TMDB is the runtime source. If Plex has an IMDb ID and no TMDB ID, RipAudit uses that IMDb ID only to find the TMDB movie. There is no separate IMDb runtime credential in this version.</p>
+                <button class="primary" type="submit">Change password</button>
+              </form>
+            </section>
+            <section class="setting">
+              <div>
+                <h2>Network</h2>
+                <p class="lead">Listening on port {port} inside the container.</p>
+              </div>
+              <div class="panel">
+                <p class="status-line">The host port is set in Docker or the Unraid template. Changing it recreates the container. This page cannot do that.</p>
+                <p class="status-line">TMDB is the runtime source. An IMDb ID from Plex is used only to find the TMDB movie. There is no separate IMDb credential.</p>
+              </div>
+            </section>
+            </div>
             """
         )
 

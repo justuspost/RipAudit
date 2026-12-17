@@ -3,7 +3,9 @@ import json
 import re
 import secrets
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from html import escape
+from pathlib import Path
 from urllib.parse import parse_qs
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -20,6 +22,14 @@ from version import VERSION
 
 security = HTTPBasic(auto_error=False)
 action_token = secrets.token_urlsafe(32)
+current_path = ContextVar("current_path", default="/")
+MARK = (
+    '<svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">'
+    '<rect x="3" y="5" width="18" height="14" rx="1.5" fill="none" '
+    'stroke="currentColor" stroke-width="1.5"/>'
+    '<rect x="6" y="8" width="7" height="8" fill="currentColor"/>'
+    "</svg>"
+)
 
 
 @asynccontextmanager
@@ -40,58 +50,113 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-STYLE = """
-<style>
-body{background:#10151e;color:#e5eaf2;font:15px system-ui;margin:0;padding:32px}
-main{max-width:1450px;margin:auto}
-h1{margin-bottom:4px}p,small{color:#aab8ca}
-a{color:#77c7ff}nav{display:flex;flex-wrap:wrap;gap:14px;margin:24px 0}
-.cards{display:flex;gap:16px;flex-wrap:wrap;margin:24px 0}
-.card{background:#1b2533;padding:20px;border-radius:12px;min-width:170px}
-.card strong{display:block;font-size:30px}
-.table{overflow:auto}table{width:100%;border-collapse:collapse}
-th,td{text-align:left;padding:13px;border-bottom:1px solid #2b394c;vertical-align:top}
-th{color:#aab8ca;white-space:nowrap}
-input,button{font:inherit}button{padding:10px 16px;cursor:pointer}
-input[type=text],input[type=url],input[type=password],input:not([type]){width:100%;max-width:640px;padding:8px}
-label{display:block;margin:12px 0}
-label.check{display:flex;gap:8px;align-items:flex-start}
-.ok{padding:16px;margin:16px 0;border:2px solid #238636;border-radius:8px;background:#12351f;color:#fff}
-.bad{padding:16px;margin:16px 0;border:2px solid #d35;border-radius:8px;background:#3a1520;color:#fff}
-pre{white-space:pre-wrap}
-footer{margin-top:32px}
-</style>
-"""
+
+@app.middleware("http")
+async def remember_path(request: Request, call_next):
+    token = current_path.set(request.url.path)
+    try:
+        return await call_next(request)
+    finally:
+        current_path.reset(token)
+
+
+@app.get("/static/app.css")
+def stylesheet():
+    return FileResponse(
+        Path(__file__).parent / "static" / "app.css",
+        media_type="text/css",
+        headers={"Cache-Control": "no-store"},
+    )
+
+def nav_link(href, label, count=None):
+    path = current_path.get()
+    current = path == href or (href != "/" and path.startswith(href))
+    if href == "/" and path != "/":
+        current = False
+    attribute = ' aria-current="page"' if current else ""
+    chip = (
+        f'<span class="count-chip">{count}</span>'
+        if count is not None
+        else ""
+    )
+    return f'<a href="{href}"{attribute}>{label}{chip}</a>'
+
+
+def open_gap_count():
+    try:
+        import audit_views
+        import validations
+
+        _job, rows = audit_views.load_inventory()
+        if not rows:
+            return None
+        validated = validations.validated_ids()
+        return sum(
+            1
+            for row in rows
+            if audit_views.category(row) == "gaps"
+            and validations.identity(row) not in validated
+        )
+    except Exception:
+        return None
 
 
 def page(content, navigation=True):
-    menu = ""
-    if navigation:
-        menu = (
-            '<nav aria-label="Main navigation">'
-            '<a href="/">Home / Gaps</a>'
-            '<a href="/inventory">Full inventory</a>'
-            '<a href="/not-found">Not found</a>'
-            '<a href="/errors">Errors &amp; warnings</a>'
-            '<a href="/jobs">Scans</a>'
-            '<a href="/settings">Settings</a>'
-            '<a href="/reports">Reports</a>'
-            "</nav>"
-        )
-    return HTMLResponse(
-        "<!doctype html><html><head>"
+    head = (
+        "<!doctype html><html lang=\"en\"><head>"
         '<meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         "<title>RipAudit</title>"
-        + STYLE
-        + "</head><body><main>"
-        + menu
-        + content
-        + f"<footer><small>RipAudit {escape(VERSION)}. "
-        "A runtime flag is not proof of an incomplete rip.</small></footer>"
-        "</main></body></html>",
-        headers={"Cache-Control": "no-store"},
+        '<link rel="preconnect" href="https://fonts.googleapis.com">'
+        '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
+        '<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">'
+        '<link rel="stylesheet" href="/static/app.css">'
+        "</head><body>"
     )
+    if not navigation:
+        return HTMLResponse(
+            head + '<div class="setup-wrap">' + content + "</div></body></html>",
+            headers={"Cache-Control": "no-store"},
+        )
+    gaps = open_gap_count()
+    gap_chip = gaps if gaps is not None else None
+    scope = (
+        f"{gaps} versions still need review"
+        if gaps
+        else "No open runtime gaps"
+        if gaps == 0
+        else "Plex movie library"
+    )
+    sidebar = (
+        "<aside class=\"sidebar\">"
+        f'<a class="brand" href="/">{MARK}RipAudit</a>'
+        '<div class="nav-group"><p class="nav-label">Review</p><nav aria-label="Review">'
+        + nav_link("/", "Gaps", gap_chip)
+        + nav_link("/inventory", "Inventory")
+        + nav_link("/not-found", "Not found")
+        + nav_link("/errors", "Errors")
+        + "</nav></div>"
+        '<div class="nav-group"><p class="nav-label">Library</p><nav aria-label="Library">'
+        + nav_link("/jobs", "Scans")
+        + nav_link("/reports", "Reports")
+        + nav_link("/settings", "Settings")
+        + "</nav></div>"
+        f"<footer>RipAudit {escape(VERSION)}. A runtime flag is not proof of an incomplete rip.</footer>"
+        "</aside>"
+    )
+    body = (
+        '<div class="shell">'
+        '<input id="nav-toggle" class="nav-toggle" type="checkbox">'
+        + sidebar
+        + '<div class="workspace"><header class="top">'
+        '<label class="menu-button" for="nav-toggle">Menu</label>'
+        f'<p class="scope">{escape(scope)}</p>'
+        '<a class="secondary" href="/jobs">Scans</a>'
+        "</header><main>"
+        + content
+        + "</main></div></div></body></html>"
+    )
+    return HTMLResponse(head + body, headers={"Cache-Control": "no-store"})
 
 
 def cell(value):
@@ -147,14 +212,15 @@ def setup_page(request: Request):
     notice = ""
     if request.query_params.get("error") == "1":
         notice = (
-            '<div class="bad" role="alert">Setup was not saved. '
+            '<div class="banner bad" role="alert">Setup was not saved. '
             "Check the setup token, password, Plex URL, library IDs, and tokens.</div>"
         )
     return page(
         f"""
-        <h1>RipAudit setup</h1>
+        <div class="setup">
+        <h1>Set up RipAudit</h1>
         {notice}
-        <p>Read the one-time setup token from <code>/config/setup-token</code> on the server. It is not shown here.</p>
+        <p class="finding">Read the one-time setup token from the server file. It is not shown here.</p>
         <form method="post" action="/setup" autocomplete="off">
           <label>Setup token
             <input name="setup_token" type="password" required>
@@ -177,8 +243,9 @@ def setup_page(request: Request):
           <label>TMDB API Read Access Token
             <input name="tmdb_token" type="password" required>
           </label>
-          <button type="submit">Create account and save settings</button>
+          <button class="primary" type="submit">Create account and save settings</button>
         </form>
+        </div>
         """,
         navigation=False,
     )
@@ -236,9 +303,9 @@ def reports_page():
 
     root = paths.reports_dir()
     reports = sorted(root.glob("audit-*.csv"), reverse=True) if root.is_dir() else []
-    heading = "<h1>Reports</h1><p>Saved CSV files from earlier scans.</p>"
+    heading = "<h1>Reports</h1><p class=\"finding\">CSV files saved by earlier scans.</p>"
     if not reports:
-        return page(heading + "<p>No saved CSV reports are in /reports.</p>")
+        return page(heading + '<p class="empty">No saved CSV reports are in /reports.</p>')
     latest = reports[0]
     with latest.open(encoding="utf-8-sig", newline="") as handle:
         rows = list(csv.DictReader(handle))
@@ -294,12 +361,13 @@ async def cancel_scan(job_id: str, request: Request):
     return RedirectResponse("/jobs/" + job_id, status_code=303)
 
 
-def scan_form(limit, label):
+def scan_form(limit, label, primary=False):
+    kind = "primary" if primary else "secondary"
     return (
         '<form method="post" action="/jobs/start">'
         f'<input type="hidden" name="token" value="{action_token}">'
         f'<input type="hidden" name="limit" value="{limit}">'
-        f"<button>{escape(label)}</button></form>"
+        f'<button class="{kind}">{escape(label)}</button></form>'
     )
 
 
@@ -309,11 +377,11 @@ def jobs_page():
         jobs = db.execute(
             "SELECT * FROM jobs ORDER BY created_at DESC LIMIT 30"
         ).fetchall()
-    content = "<h1>Scans</h1><p>One scan at a time. A five-movie test does not replace the full inventory.</p>"
-    content += '<div class="cards">'
+    content = "<h1>Scans</h1><p class=\"finding\">One scan at a time. A five-movie test does not replace the full inventory.</p>"
+    content += '<div class="actions">'
+    content += scan_form(0, "Scan full library", primary=True)
     content += scan_form(5, "Test five movies")
-    content += scan_form(0, "Scan full library")
-    content += "</div><div class='table'><table>"
+    content += "</div><div class='table-wrap'><table>"
     content += "<tr><th>Job</th><th>Status</th><th>Saved results</th><th>Created (UTC)</th></tr>"
     for job in jobs:
         content += (
@@ -344,30 +412,30 @@ def job_detail(job_id: str):
             (job_id,),
         ).fetchone()[0]
     active = job["status"] in ("queued", "running", "cancelling")
-    content = "<h1>Scan " + escape(job_id[:8]) + "</h1><div class='cards'>"
+    content = "<h1>Scan " + escape(job_id[:8]) + "</h1><div class='counts'>"
     for label, value in (
         ("Status", job["status"]),
         ("Saved results", job["completed"]),
         ("Needs review", flagged),
     ):
         content += (
-            '<div class="card"><strong>'
-            + escape(str(value))
-            + "</strong>"
+            '<div class="count"><small>'
             + escape(label)
-            + "</div>"
+            + '</small><span class="num">'
+            + escape(str(value))
+            + "</span></div>"
         )
-    content += "</div><p>Current movie: " + escape(job["current_title"] or "—") + "</p>"
+    content += "</div><p class=\"finding\">Current movie: " + escape(job["current_title"] or "—") + "</p>"
     if job["error"]:
         content += "<p>Error: " + escape(job["error"]) + "</p>"
     if active:
         content += (
             f'<form method="post" action="/jobs/{job_id}/cancel">'
             f'<input type="hidden" name="token" value="{action_token}">'
-            "<button>Request cancellation</button></form>"
+            '<button class="secondary">Request cancellation</button></form>'
             "<script>setTimeout(()=>location.reload(),3000)</script>"
         )
-    content += "<div class='table'><table><tr>"
+    content += "<div class='table-wrap'><table><tr>"
     for label in ("Movie", "Version", "Actual min", "Expected min", "Result", "Note"):
         content += "<th>" + label + "</th>"
     content += "</tr>"

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+Review screens use a dark layout: sidebar, status colors on the runtime result, and a bar showing measured length against the expected runtime.
+
 ## 0.2.0
 
 Installable Docker release of the Plex library scanner already running on Unraid.
