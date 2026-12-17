@@ -17,6 +17,76 @@ GAPS = {"SHORT_REVIEW", "LONG_OR_DIFFERENT_CUT"}
 NOT_FOUND = {"NO_EXPECTED_RUNTIME"}
 PASS = {"NO_RUNTIME_ISSUE"}
 
+EXPLANATIONS = {
+    "SHORT_REVIEW": (
+        "The measured file is shorter than the TMDB runtime by more than "
+        "5 minutes or 5 percent, whichever is larger. Check the rip. "
+        "This is not proof the rip is incomplete."
+    ),
+    "LONG_OR_DIFFERENT_CUT": (
+        "The measured file is longer than the TMDB runtime by more than "
+        "5 minutes or 5 percent. This is often a different cut or the "
+        "wrong expected runtime, not the same problem as a short rip."
+    ),
+    "PROBE_WARNING_REVIEW": (
+        "FFprobe returned a duration and also wrote to its error output. "
+        "The measured runtime was still within 5 minutes or 5 percent of "
+        "the TMDB runtime, so this is not classified as too short or too "
+        "long. The exact FFprobe message was not saved."
+    ),
+    "NO_RUNTIME_ISSUE": (
+        "The measured runtime is within 5 minutes or 5 percent of the TMDB "
+        "runtime, whichever is larger. This is not proof the rip is complete."
+    ),
+    "NO_EXPECTED_RUNTIME": (
+        "No expected runtime is available from TMDB. The movie may be "
+        "unmatched or the provider has no runtime. The file is not missing "
+        "from the archive."
+    ),
+    "FILE_CHECK_ERROR": (
+        "The file could not be measured. It may be missing, still changing, "
+        "outside the media folder, or unreadable by FFprobe."
+    ),
+    "TMDB_LOOKUP_ERROR": (
+        "TMDB could not be reached or did not return a usable runtime for "
+        "this title."
+    ),
+    "PLEX_ERROR": "Plex did not return metadata for this movie.",
+    "NO_MEDIA": "Plex returned the movie but no media file.",
+    "DATA_ERROR": "The saved result could not be read.",
+}
+
+
+def result_mark(status, note=""):
+    label = LABELS.get(status, status or "Unknown")
+    explanation = EXPLANATIONS.get(
+        status,
+        "This result does not match a known review category.",
+    )
+    detail = str(note or "").strip()
+    extra = f"<p>{text(detail)}</p>" if detail else ""
+    return (
+        f'<span class="result" tabindex="0">'
+        f'<span class="pill {pill_class(status)}">{text(label)}</span>'
+        f'<span class="popup" role="tooltip">{text(explanation)}{extra}</span>'
+        "</span>"
+    )
+
+
+def pill_class(status):
+    if status == "SHORT_REVIEW":
+        return "short"
+    if status in {
+        "FILE_CHECK_ERROR",
+        "PROBE_WARNING_REVIEW",
+        "PLEX_ERROR",
+        "TMDB_LOOKUP_ERROR",
+        "DATA_ERROR",
+    }:
+        return "bad"
+    return ""
+
+
 LABELS = {
     "NO_RUNTIME_ISSUE": "No runtime issue",
     "SHORT_REVIEW": "Too short",
@@ -371,11 +441,6 @@ def install(app, require_login, render, parse_fields, csrf_token):
                     elif status == "LONG_OR_DIFFERENT_CUT":
                         bar_class = "runtime long"
                         fill = 100
-                pill = "pill"
-                if status == "SHORT_REVIEW":
-                    pill = "pill short"
-                elif status in {"FILE_CHECK_ERROR", "PROBE_WARNING_REVIEW", "PLEX_ERROR", "TMDB_LOOKUP_ERROR", "DATA_ERROR"}:
-                    pill = "pill bad"
                 diff_class = "num diff short" if status == "SHORT_REVIEW" else "num"
                 edition = text(row.get("edition", ""))
                 version = text(row.get("version", ""))
@@ -438,7 +503,7 @@ def install(app, require_login, render, parse_fields, csrf_token):
                     f'<span class="sub">{sub}</span>'
                     f'<span class="{bar_class}" style="--fill:{fill}%"><i></i></span>'
                     f"{evidence}</td>"
-                    f'<td><span class="{pill}">{text(LABELS.get(status, status))}</span></td>'
+                    f'<td>{result_mark(status, row.get("note", ""))}</td>'
                     + duration_cell(row.get("actual_minutes"), "Measured")
                     + duration_cell(row.get("expected_minutes"), "Expected")
                     + difference_cell

@@ -73,7 +73,7 @@ Use the same `docker run` with empty config and state directories. On first open
 | Full inventory | Every result row from the latest completed full scan, including passes. |
 | Not found | No expected runtime. This does not mean the file is missing. |
 | Errors & warnings | Probe warnings, file-check failures, and other non-gap statuses. |
-| Scans | Five-movie test or full scan. A test does not replace the inventory. |
+| Scans | Start a full scan, or set the hours between automatic full scans. 0 turns the timer off. |
 | Settings | Plex, TMDB, password, and connection tests. Blank token fields keep the stored token. |
 | Reports | Older CSV files already saved in `/reports`. |
 

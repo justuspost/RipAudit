@@ -9,8 +9,8 @@ scan_lock = threading.Lock()
 
 
 def start_job(limit=0):
-    if limit not in (0, 5):
-        raise ValueError("Choose a five-movie test or full scan")
+    if limit != 0:
+        raise ValueError("Only a full scan can be started")
     if not scan_lock.acquire(blocking=False):
         raise RuntimeError("A scan is already active")
     job_id = uuid.uuid4().hex

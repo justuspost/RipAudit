@@ -17,6 +17,7 @@ os.environ["RIPAUDIT_SETUP_TOKEN"] = str(BASE / "setup-token")
 os.environ["RIPAUDIT_STATE"] = str(BASE / "state" / "ripaudit.sqlite3")
 os.environ["RIPAUDIT_REPORTS"] = str(BASE / "reports")
 os.environ["RIPAUDIT_MEDIA"] = str(BASE / "media")
+os.environ["RIPAUDIT_TIMER"] = "0"
 (BASE / "media").mkdir()
 (BASE / "reports").mkdir()
 
@@ -24,6 +25,7 @@ import audit_views  # noqa: E402
 import auth_store  # noqa: E402
 import engine  # noqa: E402
 import job_store  # noqa: E402
+import schedule  # noqa: E402
 import settings_store  # noqa: E402
 import validations  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -40,6 +42,12 @@ class ClockTests(unittest.TestCase):
         self.assertEqual(audit_views.clock(48.05), "0:48")
         self.assertEqual(audit_views.clock(122), "2:02")
         self.assertEqual(audit_views.minute_words(107.7), "108 minutes")
+
+    def test_every_result_has_an_explanation(self):
+        for status in audit_views.LABELS:
+            mark = audit_views.result_mark(status, "example note")
+            self.assertIn("role=\"tooltip\"", mark)
+            self.assertIn(audit_views.EXPLANATIONS[status][:24], mark)
 
     def test_shorts_sort_before_longs_and_largest_gap_first(self):
         rows = [
@@ -303,6 +311,113 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(token.stat().st_mode & 0o777, 0o600)
         page = client.get("/setup")
         self.assertNotIn(token.read_text().strip(), page.text)
+
+
+class ScheduleTests(unittest.TestCase):
+    def setUp(self):
+        job_store.initialize()
+        with job_store.connect() as db:
+            db.execute("DELETE FROM jobs")
+        path = schedule.paths.schedule_file()
+        if path.exists():
+            path.unlink()
+
+    def test_invalid_intervals_are_rejected(self):
+        for value in ("", "1.5", "-1", "8761", "daily", "24 hours"):
+            with self.assertRaises(ValueError):
+                schedule.parse_hours(value)
+
+    def test_zero_turns_the_timer_off(self):
+        schedule.save(0)
+        self.assertIsNone(schedule.due())
+        self.assertFalse(schedule.tick(lambda limit: (_ for _ in ()).throw(AssertionError(limit))))
+        self.assertIn("Timer is off", schedule.status_text())
+
+    def test_next_scan_counts_from_the_last_full_scan(self):
+        started = "2026-12-17T12:00:00+00:00"
+        with job_store.connect() as db:
+            db.execute(
+                "INSERT INTO jobs(id,status,created_at,started_at,movie_limit) VALUES (?,?,?,?,?)",
+                ("b" * 32, "completed", started, started, 0),
+            )
+        schedule.save(24)
+        now = schedule.parse_time("2026-12-17T14:00:00+00:00")
+        moment = schedule.due(now)
+        self.assertEqual(moment, schedule.parse_time("2026-12-18T12:00:00+00:00"))
+        self.assertIn("22 hours", schedule.status_text(now))
+
+    def test_overdue_timer_starts_one_full_scan(self):
+        started = "2026-12-17T12:00:00+00:00"
+        with job_store.connect() as db:
+            db.execute(
+                "INSERT INTO jobs(id,status,created_at,started_at,movie_limit) VALUES (?,?,?,?,?)",
+                ("c" * 32, "completed", started, started, 0),
+            )
+        settings_store.save(
+            {
+                "plex_url": "http://plex.local:32400",
+                "plex_token": "plex-secret",
+                "tmdb_token": "tmdb-secret",
+                "library_ids": ["1"],
+            }
+        )
+        schedule.save(1)
+        calls = []
+        now = schedule.parse_time("2026-12-17T14:00:00+00:00")
+        self.assertTrue(schedule.tick(calls.append, now))
+        self.assertEqual(calls, [0])
+
+    def test_busy_scan_is_not_treated_as_started(self):
+        schedule.save(1)
+        now = schedule.parse_time("2026-12-17T14:00:00+00:00")
+        with job_store.connect() as db:
+            db.execute(
+                "INSERT INTO jobs(id,status,created_at,started_at,movie_limit) VALUES (?,?,?,?,?)",
+                ("d" * 32, "completed", "2026-12-17T12:00:00+00:00", "2026-12-17T12:00:00+00:00", 0),
+            )
+        self.assertFalse(schedule.tick(lambda _limit: (_ for _ in ()).throw(RuntimeError("busy")), now))
+
+
+class ScanPageTests(unittest.TestCase):
+    def setUp(self):
+        auth_store.save_password("correct-horse")
+        settings_store.save(
+            {
+                "plex_url": "http://plex.local:32400",
+                "plex_token": "plex-secret",
+                "tmdb_token": "tmdb-secret",
+                "library_ids": ["1"],
+            }
+        )
+        job_store.initialize()
+        self.client = TestClient(main.app)
+        self.auth = ("admin", "correct-horse")
+
+    def test_five_movie_test_is_gone(self):
+        page = self.client.get("/jobs", auth=self.auth)
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn("Test five movies", page.text)
+        self.assertIn("Hours between full scans", page.text)
+        self.assertIn("Save timer", page.text)
+        rejected = self.client.post(
+            "/jobs/start",
+            data={"token": main.action_token, "limit": "5"},
+            auth=self.auth,
+        )
+        self.assertEqual(rejected.status_code, 400)
+
+    def test_timer_can_be_saved(self):
+        saved = self.client.post(
+            "/jobs/schedule",
+            data={"token": main.action_token, "interval_hours": "24"},
+            auth=self.auth,
+            follow_redirects=False,
+        )
+        self.assertEqual(saved.status_code, 303)
+        page = self.client.get(saved.headers["location"], auth=self.auth)
+        self.assertIn("Timer saved.", page.text)
+        self.assertIn("Every 24 hours", page.text)
+        self.assertEqual(schedule.load()["interval_hours"], 24)
 
 
 if __name__ == "__main__":

@@ -28,3 +28,10 @@ def reports_dir():
 
 def media_root():
     return env_path("RIPAUDIT_MEDIA", "/data")
+
+
+def schedule_file():
+    return env_path(
+        "RIPAUDIT_SCHEDULE",
+        str(config_file().parent / "scan-schedule.json"),
+    )

@@ -2,7 +2,7 @@
 
 ## 0.2.2
 
-The review list leads with files that are too short, largest gap first. Files that run long are a separate group and can still be marked good. Measured and expected times are shown as hours:minutes, with the minute count beside them.
+The review list leads with files that are too short, largest gap first. Files that run long are a separate group and can still be marked good. Measured and expected times are shown as hours:minutes, with the minute count beside them. Each result label explains itself when hovered. The five-movie test is removed. Scans can repeat on an interval set in whole hours; 0 leaves the timer off.
 
 ## 0.2.1
 
