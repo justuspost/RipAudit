@@ -15,6 +15,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 import audit_views
 import auth_store
 import job_store
+import schedule
 import settings_store
 import settings_ui
 import worker
@@ -39,7 +40,9 @@ async def lifespan(_app):
         auth_store.ensure_setup_token()
     except OSError:
         pass
+    schedule.start()
     yield
+    schedule.stop_timer()
 
 
 app = FastAPI(
@@ -68,6 +71,15 @@ def stylesheet():
         headers={"Cache-Control": "no-store"},
     )
 
+@app.get("/static/tooltips.js")
+def tooltip_script():
+    return FileResponse(
+        Path(__file__).parent / "static" / "tooltips.js",
+        media_type="text/javascript",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 def nav_link(href, label, count=None):
     path = current_path.get()
     current = path == href or (href != "/" and path.startswith(href))
@@ -94,7 +106,7 @@ def open_gap_count():
         return sum(
             1
             for row in rows
-            if audit_views.category(row) == "gaps"
+            if row.get("status") == "SHORT_REVIEW"
             and validations.identity(row) not in validated
         )
     except Exception:
@@ -121,7 +133,7 @@ def page(content, navigation=True):
     gaps = open_gap_count()
     gap_chip = gaps if gaps is not None else None
     scope = (
-        f"{gaps} versions still need review"
+        f"{gaps} versions are too short"
         if gaps
         else "No open runtime gaps"
         if gaps == 0
@@ -154,7 +166,8 @@ def page(content, navigation=True):
         '<a class="secondary" href="/jobs">Scans</a>'
         "</header><main>"
         + content
-        + "</main></div></div></body></html>"
+        + "</main></div></div>"
+        + '<script src="/static/tooltips.js"></script></body></html>'
     )
     return HTMLResponse(head + body, headers={"Cache-Control": "no-store"})
 
@@ -343,7 +356,7 @@ async def start_scan(request: Request):
     if not settings_store.ready():
         raise HTTPException(status_code=400, detail="Save Plex and TMDB settings first")
     try:
-        limit = int(fields.get("limit", ["5"])[0])
+        limit = int(fields.get("limit", ["0"])[0])
         job_id = worker.start_job(limit)
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid scan choice")
@@ -361,6 +374,17 @@ async def cancel_scan(job_id: str, request: Request):
     return RedirectResponse("/jobs/" + job_id, status_code=303)
 
 
+@app.post("/jobs/schedule", dependencies=[Depends(require_login)])
+async def save_schedule(request: Request):
+    fields = await action_fields(request)
+    raw = fields.get("interval_hours", [""])[0]
+    try:
+        schedule.save(schedule.parse_hours(raw))
+    except ValueError:
+        return RedirectResponse("/jobs?timer=invalid", status_code=303)
+    return RedirectResponse("/jobs?timer=saved", status_code=303)
+
+
 def scan_form(limit, label, primary=False):
     kind = "primary" if primary else "secondary"
     return (
@@ -371,17 +395,43 @@ def scan_form(limit, label, primary=False):
     )
 
 
+def timer_panel(notice=""):
+    hours = schedule.load()["interval_hours"]
+    message = f'<p class="finding">{escape(notice)}</p>' if notice else ""
+    return (
+        '<section class="setting">'
+        "<div><h2>Timer</h2>"
+        '<p class="lead">Set the hours between automatic full scans. 0 turns the timer off.</p>'
+        "</div>"
+        '<form class="panel" method="post" action="/jobs/schedule">'
+        f'<input type="hidden" name="token" value="{action_token}">'
+        f"{message}"
+        "<label>Hours between full scans"
+        f'<input name="interval_hours" type="number" min="0" max="8760" step="1" required value="{hours}">'
+        "</label>"
+        '<p class="hint">A scan already running is left alone. If the last full scan is already older than this interval, the next one starts within a minute.</p>'
+        f'<p class="status-line">{escape(schedule.status_text())}</p>'
+        '<button class="primary" type="submit">Save timer</button>'
+        "</form></section>"
+    )
+
+
 @app.get("/jobs", dependencies=[Depends(require_login)])
-def jobs_page():
+def jobs_page(request: Request):
     with job_store.connect() as db:
         jobs = db.execute(
             "SELECT * FROM jobs ORDER BY created_at DESC LIMIT 30"
         ).fetchall()
-    content = "<h1>Scans</h1><p class=\"finding\">One scan at a time. A five-movie test does not replace the full inventory.</p>"
+    notice = {
+        "saved": "Timer saved.",
+        "invalid": "Enter a whole number of hours from 0 to 8760.",
+    }.get(request.query_params.get("timer", ""), "")
+    content = '<h1>Scans</h1><p class="finding">One full scan at a time.</p>'
     content += '<div class="actions">'
     content += scan_form(0, "Scan full library", primary=True)
-    content += scan_form(5, "Test five movies")
-    content += "</div><div class='table-wrap'><table>"
+    content += "</div>"
+    content += timer_panel(notice)
+    content += "<div class='table-wrap'><table>"
     content += "<tr><th>Job</th><th>Status</th><th>Saved results</th><th>Created (UTC)</th></tr>"
     for job in jobs:
         content += (
@@ -444,17 +494,18 @@ def job_detail(job_id: str):
             row = json.loads(saved_row["payload"])
         except json.JSONDecodeError:
             continue
-        content += "<tr>" + "".join(
-            cell(row.get(key))
-            for key in (
-                "title",
-                "version",
-                "actual_minutes",
-                "expected_minutes",
-                "status",
-                "note",
-            )
-        ) + "</tr>"
+        content += (
+            "<tr>"
+            + cell(row.get("title"))
+            + cell(row.get("version"))
+            + cell(row.get("actual_minutes"))
+            + cell(row.get("expected_minutes"))
+            + "<td>"
+            + audit_views.result_mark(row.get("status"), row.get("note", ""))
+            + "</td>"
+            + cell(row.get("note"))
+            + "</tr>"
+        )
     return page(content + "</table></div>")
 
 
