@@ -1,0 +1,291 @@
+import json
+import os
+import sqlite3
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1] / "app"
+os.sys.path.insert(0, str(ROOT))
+
+TMP = tempfile.TemporaryDirectory()
+BASE = Path(TMP.name)
+os.environ["RIPAUDIT_CONFIG"] = str(BASE / "config.json")
+os.environ["RIPAUDIT_AUTH"] = str(BASE / "web-auth.json")
+os.environ["RIPAUDIT_SETUP_TOKEN"] = str(BASE / "setup-token")
+os.environ["RIPAUDIT_STATE"] = str(BASE / "state" / "ripaudit.sqlite3")
+os.environ["RIPAUDIT_REPORTS"] = str(BASE / "reports")
+os.environ["RIPAUDIT_MEDIA"] = str(BASE / "media")
+(BASE / "media").mkdir()
+(BASE / "reports").mkdir()
+
+import auth_store  # noqa: E402
+import engine  # noqa: E402
+import job_store  # noqa: E402
+import settings_store  # noqa: E402
+import validations  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+import main  # noqa: E402
+
+
+def movie(**values):
+    return values
+
+
+class ClassificationTests(unittest.TestCase):
+    def row(self, actual, expected, error="", warning=False):
+        return engine.report_row(
+            {
+                "movie": movie(title="Example", year="2007", ratingKey="9"),
+                "version": 1,
+                "files": ["/data/Example.mkv"],
+                "minutes": actual,
+                "expected": expected,
+                "error": error,
+                "lookup_error": "",
+                "warning": warning,
+                "tmdb_id": "1",
+                "fingerprint": "/data/Example.mkv|10|20",
+            }
+        )
+
+    def test_short_review_uses_existing_threshold(self):
+        result = self.row(48.05, 122)
+        self.assertEqual(result["status"], "SHORT_REVIEW")
+        self.assertEqual(result["short_by_minutes"], 73.95)
+
+    def test_small_difference_is_not_a_gap(self):
+        result = self.row(117.03, 113)
+        self.assertEqual(result["status"], "NO_RUNTIME_ISSUE")
+
+    def test_missing_runtime_is_not_a_gap(self):
+        self.assertEqual(self.row(100, None)["status"], "NO_EXPECTED_RUNTIME")
+
+    def test_probe_error_is_not_relabeled(self):
+        self.assertEqual(
+            self.row(None, 100, error="FILE_MISSING")["status"],
+            "FILE_CHECK_ERROR",
+        )
+
+
+class SettingsTests(unittest.TestCase):
+    def test_summary_does_not_return_tokens(self):
+        settings_store.save(
+            {
+                "plex_url": "http://plex.local:32400",
+                "plex_token": "plex-secret",
+                "tmdb_token": "tmdb-secret",
+                "library_ids": ["1", "1", "2"],
+            }
+        )
+        summary = settings_store.public_summary()
+        self.assertNotIn("plex-secret", json.dumps(summary))
+        self.assertNotIn("tmdb-secret", json.dumps(summary))
+        self.assertEqual(summary["library_ids"], ["1", "2"])
+        self.assertTrue(summary["plex_token_configured"])
+
+    def test_credentials_in_url_are_rejected(self):
+        with self.assertRaises(ValueError):
+            settings_store.validate(
+                {
+                    "plex_url": "http://user:pass@plex.local:32400",
+                    "plex_token": "token",
+                    "tmdb_token": "token",
+                    "library_ids": ["1"],
+                }
+            )
+
+
+class ValidationTests(unittest.TestCase):
+    def test_changed_file_is_a_different_validation(self):
+        job_store.initialize()
+        original = {
+            "title": "3:10 to Yuma",
+            "rating_key": "42",
+            "version": 1,
+            "files": "/data/Yuma.mkv",
+            "file_fingerprint": "/data/Yuma.mkv|100|200",
+        }
+        replaced = dict(original, file_fingerprint="/data/Yuma.mkv|300|400")
+        validations.set_validated(original)
+        self.assertIn(validations.identity(original), validations.validated_ids())
+        self.assertNotIn(validations.identity(replaced), validations.validated_ids())
+        validations.clear_validated(original)
+        self.assertNotIn(validations.identity(original), validations.validated_ids())
+
+
+class ProbeTests(unittest.TestCase):
+    def test_path_outside_media_is_rejected(self):
+        outside = BASE / "outside.mkv"
+        outside.write_bytes(b"nope")
+        with self.assertRaisesRegex(RuntimeError, "PATH_OUTSIDE_MEDIA_MOUNT"):
+            engine.probe_minutes(str(outside))
+
+    def test_recent_file_is_deferred(self):
+        recent = BASE / "media" / "recent.mkv"
+        recent.write_bytes(b"nope")
+        with self.assertRaisesRegex(RuntimeError, "RECENT_FILE_DEFERRED"):
+            engine.probe_minutes(str(recent))
+
+
+class WebTests(unittest.TestCase):
+    def setUp(self):
+        auth_store.save_password("correct-horse")
+        settings_store.save(
+            {
+                "plex_url": "http://plex.local:32400",
+                "plex_token": "plex-secret",
+                "tmdb_token": "tmdb-secret",
+                "library_ids": ["1"],
+            }
+        )
+        job_store.initialize()
+        payload = {
+            "title": "3:10 to Yuma",
+            "year": "2007",
+            "edition": "",
+            "rating_key": "42",
+            "version": 1,
+            "status": "SHORT_REVIEW",
+            "actual_minutes": 48.05,
+            "expected_minutes": 122,
+            "short_by_minutes": 73.95,
+            "files": "/data/Yuma.mkv",
+            "file_fingerprint": "/data/Yuma.mkv|100|200",
+            "tmdb_id": "1",
+            "note": "",
+        }
+        with job_store.connect() as db:
+            db.execute("DELETE FROM results")
+            db.execute("DELETE FROM jobs")
+            db.execute("DELETE FROM validations")
+            db.execute(
+                "INSERT INTO jobs(id,status,created_at,finished_at,movie_limit,completed) "
+                "VALUES (?,?,?,?,?,?)",
+                ("a" * 32, "completed", job_store.timestamp(), job_store.timestamp(), 0, 1),
+            )
+            db.execute(
+                "INSERT INTO results(job_id,created_at,payload) VALUES (?,?,?)",
+                ("a" * 32, job_store.timestamp(), json.dumps(payload)),
+            )
+        self.client = TestClient(main.app)
+        self.auth = ("admin", "correct-horse")
+
+    def test_health_has_no_secrets(self):
+        response = self.client.get("/health")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "ok")
+        self.assertNotIn("plex-secret", response.text)
+
+    def test_gap_can_be_validated_and_hidden(self):
+        page = self.client.get("/", auth=self.auth)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("3:10 to Yuma", page.text)
+        self.assertIn("Validated — good to go", page.text)
+        self.assertNotIn("plex-secret", page.text)
+        self.assertNotIn("tmdb-secret", page.text)
+        identity = validations.identity(
+            {
+                "rating_key": "42",
+                "version": 1,
+                "file_fingerprint": "/data/Yuma.mkv|100|200",
+            }
+        )
+        saved = self.client.post(
+            "/validations",
+            data={
+                "token": main.action_token,
+                "identity": identity,
+                "validated": "1",
+                "next": "/",
+            },
+            auth=self.auth,
+            follow_redirects=False,
+        )
+        self.assertEqual(saved.status_code, 303)
+        hidden = self.client.get("/", auth=self.auth)
+        self.assertNotIn("3:10 to Yuma", hidden.text)
+        shown = self.client.get("/?show_validated=1", auth=self.auth)
+        self.assertIn("3:10 to Yuma", shown.text)
+        inventory = self.client.get("/inventory", auth=self.auth)
+        self.assertIn("3:10 to Yuma", inventory.text)
+        self.assertIn("checked", inventory.text)
+
+    def test_settings_save_keeps_blank_token(self):
+        response = self.client.post(
+            "/settings/save",
+            data={
+                "token": main.action_token,
+                "plex_url": "http://plex.local:32400",
+                "library_ids": "1, 4",
+                "plex_token": "",
+                "tmdb_token": "",
+            },
+            auth=self.auth,
+            follow_redirects=False,
+        )
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("saved=1", response.headers["location"])
+        stored = settings_store.load()
+        self.assertEqual(stored["plex_token"], "plex-secret")
+        self.assertEqual(stored["library_ids"], ["1", "4"])
+
+    def test_password_change_requires_current_password(self):
+        rejected = self.client.post(
+            "/settings/password",
+            data={
+                "token": main.action_token,
+                "current_password": "wrong-password",
+                "new_password": "new-password",
+                "confirm_password": "new-password",
+            },
+            auth=self.auth,
+            follow_redirects=False,
+        )
+        self.assertIn("error=password", rejected.headers["location"])
+        self.assertTrue(auth_store.verify("admin", "correct-horse"))
+
+    def test_open_redirect_is_rejected(self):
+        identity = validations.identity(
+            {
+                "rating_key": "42",
+                "version": 1,
+                "file_fingerprint": "/data/Yuma.mkv|100|200",
+            }
+        )
+        response = self.client.post(
+            "/validations",
+            data={
+                "token": main.action_token,
+                "identity": identity,
+                "validated": "1",
+                "next": "https://example.test",
+            },
+            auth=self.auth,
+            follow_redirects=False,
+        )
+        self.assertTrue(response.headers["location"].startswith("/"))
+        self.assertNotIn("example.test", response.headers["location"])
+
+
+class SetupTests(unittest.TestCase):
+    def test_missing_auth_redirects_to_setup(self):
+        auth = Path(os.environ["RIPAUDIT_AUTH"])
+        if auth.exists():
+            auth.unlink()
+        token = Path(os.environ["RIPAUDIT_SETUP_TOKEN"])
+        if token.exists():
+            token.unlink()
+        client = TestClient(main.app)
+        response = client.get("/", follow_redirects=False)
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.headers["location"], "/setup")
+        self.assertTrue(token.is_file())
+        self.assertEqual(token.stat().st_mode & 0o777, 0o600)
+        page = client.get("/setup")
+        self.assertNotIn(token.read_text().strip(), page.text)
+
+
+if __name__ == "__main__":
+    unittest.main()

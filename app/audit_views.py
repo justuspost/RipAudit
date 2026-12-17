@@ -1,0 +1,446 @@
+import csv
+import io
+import json
+import math
+import sqlite3
+from collections import Counter
+from html import escape
+from urllib.parse import urlencode
+
+from fastapi import Depends, HTTPException, Request
+from fastapi.responses import HTMLResponse, Response
+
+import paths
+import validations
+
+GAPS = {"SHORT_REVIEW", "LONG_OR_DIFFERENT_CUT"}
+NOT_FOUND = {"NO_EXPECTED_RUNTIME"}
+PASS = {"NO_RUNTIME_ISSUE"}
+
+LABELS = {
+    "NO_RUNTIME_ISSUE": "No runtime issue",
+    "SHORT_REVIEW": "Short — review",
+    "LONG_OR_DIFFERENT_CUT": "Long / different cut",
+    "PROBE_WARNING_REVIEW": "Probe warning",
+    "NO_EXPECTED_RUNTIME": "Expected runtime unavailable",
+    "FILE_CHECK_ERROR": "File-check error",
+    "TMDB_LOOKUP_ERROR": "TMDB lookup error",
+    "PLEX_ERROR": "Plex metadata error",
+    "NO_MEDIA": "No media",
+    "DATA_ERROR": "Unreadable saved result",
+}
+
+
+def text(value):
+    if value is None:
+        return ""
+    if isinstance(value, (dict, list)):
+        value = json.dumps(value, ensure_ascii=False)
+    return escape(str(value), quote=True)
+
+
+def number(value):
+    try:
+        result = float(value)
+        return result if math.isfinite(result) else None
+    except (ValueError, TypeError):
+        return None
+
+
+def minutes(value):
+    value = number(value)
+    return "—" if value is None else f"{value:.2f}"
+
+
+def category(row):
+    status = row.get("status", "")
+    if status in GAPS:
+        return "gaps"
+    if status in NOT_FOUND:
+        return "not-found"
+    if status in PASS:
+        return "pass"
+    return "errors"
+
+
+def load_inventory():
+    db = sqlite3.connect(
+        f"file:{paths.state_file()}?mode=ro", uri=True
+    )
+    db.row_factory = sqlite3.Row
+    try:
+        job = db.execute(
+            "SELECT id, finished_at FROM jobs "
+            "WHERE status='completed' AND movie_limit=0 "
+            "ORDER BY finished_at DESC, created_at DESC LIMIT 1"
+        ).fetchone()
+        if job is None:
+            return None, []
+        rows = []
+        for record in db.execute(
+            "SELECT payload FROM results WHERE job_id=? ORDER BY id",
+            (job["id"],),
+        ):
+            try:
+                payload = json.loads(record["payload"])
+                if not isinstance(payload, dict):
+                    raise ValueError()
+            except (ValueError, TypeError):
+                payload = {
+                    "title": "Unreadable saved result",
+                    "status": "DATA_ERROR",
+                    "note": "The stored result could not be decoded.",
+                }
+            rows.append(payload)
+        return dict(job), rows
+    finally:
+        db.close()
+
+
+def selected_rows(rows, section, validated, show_validated):
+    chosen = []
+    for row in rows:
+        if section != "inventory" and category(row) != section:
+            continue
+        if (
+            section == "gaps"
+            and not show_validated
+            and validations.identity(row) in validated
+        ):
+            continue
+        chosen.append(row)
+    return chosen
+
+
+def safe_next(value):
+    if (
+        not isinstance(value, str)
+        or not value.startswith("/")
+        or value.startswith("//")
+        or "\\" in value
+        or "\n" in value
+        or "\r" in value
+    ):
+        return "/"
+    return value
+
+
+def install(app, require_login, render, parse_fields, csrf_token):
+    def find_row(identity):
+        _job, rows = load_inventory()
+        for row in rows:
+            if validations.identity(row) == identity:
+                return row
+        return None
+
+    @app.post("/validations", dependencies=[Depends(require_login)])
+    async def save_validation(request: Request):
+        from fastapi.responses import RedirectResponse
+
+        fields = await parse_fields(request)
+        identity = fields.get("identity", [""])[0]
+        if not identity or len(fields.get("identity", [])) != 1:
+            raise HTTPException(status_code=400, detail="Invalid validation")
+        try:
+            row = find_row(identity)
+        except (sqlite3.Error, OSError):
+            raise HTTPException(status_code=500, detail="Results unavailable")
+        if row is None:
+            raise HTTPException(status_code=404, detail="Result not in the latest full scan")
+        checked = fields.get("validated", ["0"])[-1] == "1"
+        if checked:
+            validations.set_validated(row)
+        else:
+            validations.clear_validated(row)
+        target = safe_next(fields.get("next", ["/"])[0])
+        joiner = "&" if "?" in target else "?"
+        return RedirectResponse(
+            target + joiner + "validated=1", status_code=303
+        )
+
+    def view(request, section):
+        titles = {
+            "gaps": "Gaps",
+            "inventory": "Full inventory",
+            "not-found": "Not found",
+            "errors": "Errors & warnings",
+        }
+        try:
+            job, rows = load_inventory()
+            validated = validations.validated_ids()
+        except (sqlite3.Error, OSError):
+            return render(
+                "<h1>Inventory unavailable</h1>"
+                "<p>The saved scan results could not be read.</p>"
+                '<p><a href="/jobs">Open scans</a></p>'
+            )
+
+        if job is None:
+            return render(
+                f"<h1>{titles[section]}</h1>"
+                "<p>No completed full-library scan is available.</p>"
+                '<p><a href="/jobs">Start a full scan</a></p>'
+            )
+
+        counts = Counter(category(row) for row in rows)
+        validated_gaps = sum(
+            1
+            for row in rows
+            if category(row) == "gaps" and validations.identity(row) in validated
+        )
+        open_gaps = counts["gaps"] - validated_gaps
+        summary = (
+            "<p>"
+            f'<a href="/">Gaps: {open_gaps}</a> | '
+            f'<a href="/inventory">Inventory: {len(rows)}</a> | '
+            f'<a href="/not-found">Not found: {counts["not-found"]}</a> | '
+            f'<a href="/errors">Errors &amp; warnings: {counts["errors"]}</a>'
+            "</p>"
+        )
+        descriptions = {
+            "gaps": (
+                "Runtime differences requiring review, "
+                "not proof of a bad rip."
+            ),
+            "inventory": "All saved result rows from the selected full scan.",
+            "not-found": (
+                "No expected runtime is available. This may indicate "
+                "missing metadata or an unresolved match; it does not "
+                "mean a file is missing from your archive."
+            ),
+            "errors": (
+                "Probe warnings, file-check failures, and other "
+                "unclassified statuses. These are separate from "
+                "measured runtime gaps."
+            ),
+        }
+        show_validated = request.query_params.get("show_validated") == "1"
+        query = request.query_params.get("q", "").strip()
+        selected = selected_rows(rows, section, validated, show_validated)
+        if query:
+            needle = query.casefold()
+            selected = [
+                row
+                for row in selected
+                if needle
+                in " ".join(
+                    str(row.get(key, ""))
+                    for key in ("title", "year", "edition", "status")
+                ).casefold()
+            ]
+        selected.sort(
+            key=lambda row: (
+                str(row.get("title", "")).casefold(),
+                str(row.get("year", "")),
+                str(row.get("version", "")),
+            )
+        )
+        size = 50
+        pages = max(1, (len(selected) + size - 1) // size)
+        try:
+            current_page = int(request.query_params.get("page", "1"))
+        except ValueError:
+            current_page = 1
+        current_page = max(1, min(current_page, pages))
+        start = (current_page - 1) * size
+        notice = (
+            '<div class="ok" role="status">Validation saved. '
+            "A checked movie stays in the inventory. Open gaps hide it "
+            "until the file identity changes or you clear the check.</div>"
+            if request.query_params.get("validated") == "1"
+            else ""
+        )
+        validated_toggle = ""
+        if section == "gaps":
+            if show_validated:
+                validated_toggle = (
+                    f'<p><a href="/">Hide {validated_gaps} validated gaps</a></p>'
+                )
+            else:
+                validated_toggle = (
+                    f'<p><a href="/?show_validated=1">Show {validated_gaps} '
+                    "validated gaps</a></p>"
+                )
+        content = (
+            f"<h1>{titles[section]}</h1>"
+            f"{notice}"
+            f"<p>{descriptions[section]}</p>"
+            f"{summary}{validated_toggle}"
+            f'<p>Latest completed full scan: '
+            f'<a href="/jobs/{text(job["id"])}">'
+            f'{text(job["finished_at"])}</a>. '
+            "Five-movie tests do not replace this inventory. "
+            '<a href="/inventory.csv">Download this scan as CSV</a>.</p>'
+            '<form method="get">'
+            + (
+                '<input type="hidden" name="show_validated" value="1">'
+                if show_validated
+                else ""
+            )
+            + f'<input name="q" value="{text(query)}" '
+            'placeholder="Search title, year, edition or status"> '
+            '<button type="submit">Search</button> '
+            f'<a href="{text(request.url.path)}">Clear</a>'
+            "</form>"
+            f"<p>{len(selected)} matching result rows. "
+            "A movie with multiple versions can have multiple rows.</p>"
+        )
+        if not selected:
+            content += "<p>No results in this view.</p>"
+        else:
+            content += (
+                '<div class="table"><table><thead><tr>'
+                "<th>Validated</th><th>Title</th><th>Year</th>"
+                "<th>Edition / version</th><th>Status</th>"
+                "<th>Measured min</th><th>Expected min</th>"
+                "<th>Difference min</th><th>Evidence</th>"
+                "</tr></thead><tbody>"
+            )
+            for row in selected[start : start + size]:
+                actual = number(row.get("actual_minutes"))
+                expected = number(row.get("expected_minutes"))
+                difference = (
+                    "—"
+                    if actual is None or expected is None
+                    else f"{actual - expected:+.2f}"
+                )
+                status = str(row.get("status", "UNKNOWN"))
+                files = row.get("files", [])
+                if isinstance(files, list):
+                    files = "\n".join(
+                        item if isinstance(item, str) else json.dumps(item)
+                        for item in files
+                    )
+                evidence = (
+                    "<details><summary>Details</summary>"
+                    f"<p>{text(row.get('note', ''))}</p>"
+                    f"<p>TMDB ID: {text(row.get('tmdb_id', ''))}</p>"
+                    f'<pre>{text(files)}</pre>'
+                    "</details>"
+                )
+                row_identity = validations.identity(row)
+                checked = "checked" if row_identity in validated else ""
+                replacement = (
+                    "This check is tied to the measured file identity."
+                    if row.get("file_fingerprint")
+                    else (
+                        "This saved result has no file size or time. "
+                        "The check applies to this result. The next scan "
+                        "records file identity, and a replaced file returns "
+                        "to review."
+                    )
+                )
+                next_url = request.url.path
+                if request.url.query:
+                    next_url += "?" + request.url.query
+                content += (
+                    "<tr><td>"
+                    '<form method="post" action="/validations">'
+                    f'<input type="hidden" name="token" value="{text(csrf_token)}">'
+                    f'<input type="hidden" name="identity" value="{text(row_identity)}">'
+                    f'<input type="hidden" name="next" value="{text(next_url)}">'
+                    '<input type="hidden" name="validated" value="0">'
+                    f'<label class="check"><input type="checkbox" name="validated" value="1" {checked} '
+                    'onchange="this.form.submit()"> Validated — good to go</label>'
+                    '<button type="submit">Save</button>'
+                    f"<small>{replacement}</small>"
+                    "</form></td>"
+                    f"<td>{text(row.get('title', ''))}</td>"
+                    f"<td>{text(row.get('year', ''))}</td>"
+                    f"<td>{text(row.get('edition', ''))}<br>Version {text(row.get('version', ''))}</td>"
+                    f"<td>{text(LABELS.get(status, status))}</td>"
+                    f"<td>{minutes(row.get('actual_minutes'))}</td>"
+                    f"<td>{minutes(row.get('expected_minutes'))}</td>"
+                    f"<td>{difference}</td><td>{evidence}</td></tr>"
+                )
+            content += (
+                "</tbody></table></div>"
+                "<p>Difference = measured minus expected: "
+                "negative means shorter; positive means longer.</p>"
+            )
+
+        def link(page_number, label):
+            params = {"q": query, "page": page_number}
+            if show_validated:
+                params["show_validated"] = "1"
+            return (
+                f'<a href="{text(request.url.path)}?{text(urlencode(params))}">'
+                f"{label}</a>"
+            )
+
+        content += f"<p>Page {current_page} of {pages}"
+        if current_page > 1:
+            content += " | " + link(current_page - 1, "Previous")
+        if current_page < pages:
+            content += " | " + link(current_page + 1, "Next")
+        content += "</p>"
+        return render(content)
+
+    @app.get("/", response_class=HTMLResponse, dependencies=[Depends(require_login)])
+    def gaps_page(request: Request):
+        return view(request, "gaps")
+
+    @app.get(
+        "/inventory",
+        response_class=HTMLResponse,
+        dependencies=[Depends(require_login)],
+    )
+    def inventory_page(request: Request):
+        return view(request, "inventory")
+
+    @app.get(
+        "/not-found",
+        response_class=HTMLResponse,
+        dependencies=[Depends(require_login)],
+    )
+    def not_found_page(request: Request):
+        return view(request, "not-found")
+
+    @app.get(
+        "/errors",
+        response_class=HTMLResponse,
+        dependencies=[Depends(require_login)],
+    )
+    def errors_page(request: Request):
+        return view(request, "errors")
+
+    @app.get("/inventory.csv", dependencies=[Depends(require_login)])
+    def inventory_csv():
+        try:
+            _job, rows = load_inventory()
+            validated = validations.validated_ids()
+        except (sqlite3.Error, OSError):
+            raise HTTPException(status_code=500, detail="Results unavailable")
+        if not rows:
+            raise HTTPException(status_code=404, detail="No full scan")
+        buffer = io.StringIO()
+        fields = [
+            "title",
+            "year",
+            "edition",
+            "version",
+            "status",
+            "actual_minutes",
+            "expected_minutes",
+            "short_by_minutes",
+            "validated",
+            "tmdb_id",
+            "files",
+            "note",
+        ]
+        writer = csv.DictWriter(buffer, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        for row in rows:
+            exported = dict(row)
+            exported["validated"] = (
+                "yes" if validations.identity(row) in validated else "no"
+            )
+            writer.writerow(exported)
+        return Response(
+            buffer.getvalue(),
+            media_type="text/csv",
+            headers={
+                "Content-Disposition": 'attachment; filename="ripaudit-inventory.csv"',
+                "Cache-Control": "no-store",
+            },
+        )
