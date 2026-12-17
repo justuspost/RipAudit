@@ -40,7 +40,12 @@ body {
 a { color: inherit; }
 button, input, select { font: inherit; color: inherit; background: transparent; }
 :focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-.num { font-variant-numeric: tabular-nums; }
+.num, .clock { font-variant-numeric: tabular-nums; }
+.duration small, .duration .clock { display: block; }
+.duration small { color: var(--faint); font-size: 12px; font-weight: 400; }
+tr.group td { padding-top: 28px; border-top: 0; }
+tr.group h2 { margin: 0; font-size: 16px; font-weight: 600; }
+tr.group p { margin: 4px 0 0; color: var(--muted); }
 
 .nav-toggle {
   position: absolute;

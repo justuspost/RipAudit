@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+
+The review list leads with files that are too short, largest gap first. Files that run long are a separate group and can still be marked good. Measured and expected times are shown as hours:minutes, with the minute count beside them.
+
 ## 0.2.1
 
 Review screens use a dark layout: sidebar, status colors on the runtime result, and a bar showing measured length against the expected runtime.

@@ -19,8 +19,8 @@ PASS = {"NO_RUNTIME_ISSUE"}
 
 LABELS = {
     "NO_RUNTIME_ISSUE": "No runtime issue",
-    "SHORT_REVIEW": "Short — review",
-    "LONG_OR_DIFFERENT_CUT": "Long / different cut",
+    "SHORT_REVIEW": "Too short",
+    "LONG_OR_DIFFERENT_CUT": "Too long",
     "PROBE_WARNING_REVIEW": "Probe warning",
     "NO_EXPECTED_RUNTIME": "Expected runtime unavailable",
     "FILE_CHECK_ERROR": "File-check error",
@@ -50,6 +50,34 @@ def number(value):
 def minutes(value):
     value = number(value)
     return "—" if value is None else f"{value:.2f}"
+
+
+def clock(value):
+    total = number(value)
+    if total is None:
+        return "—"
+    sign = "−" if total < 0 else ""
+    whole = int(round(abs(total)))
+    hours, mins = divmod(whole, 60)
+    return f"{sign}{hours}:{mins:02d}"
+
+
+def minute_words(value):
+    total = number(value)
+    if total is None:
+        return ""
+    shown = int(round(abs(total)))
+    unit = "minute" if shown == 1 else "minutes"
+    return f"{shown} {unit}"
+
+
+def duration_cell(value, label):
+    words = minute_words(value)
+    detail = f'<small>{words}</small>' if words else ""
+    return (
+        f'<td class="num duration" data-label="{label}">'
+        f'<span class="clock">{clock(value)}</span>{detail}</td>'
+    )
 
 
 def category(row):
@@ -95,6 +123,19 @@ def load_inventory():
         return dict(job), rows
     finally:
         db.close()
+
+
+def review_sort_key(row):
+    status = row.get("status")
+    short_first = 0 if status == "SHORT_REVIEW" else 1
+    delta = number(row.get("short_by_minutes"))
+    magnitude = -(abs(delta) if delta is not None else 0)
+    return (
+        short_first,
+        magnitude,
+        str(row.get("title", "")).casefold(),
+        str(row.get("version", "")),
+    )
 
 
 def selected_rows(rows, section, validated, show_validated):
@@ -188,10 +229,21 @@ def install(app, require_login, render, parse_fields, csrf_token):
             for row in rows
             if category(row) == "gaps" and validations.identity(row) in validated
         )
-        open_gaps = counts["gaps"] - validated_gaps
+        open_short = sum(
+            1
+            for row in rows
+            if row.get("status") == "SHORT_REVIEW"
+            and validations.identity(row) not in validated
+        )
+        open_long = sum(
+            1
+            for row in rows
+            if row.get("status") == "LONG_OR_DIFFERENT_CUT"
+            and validations.identity(row) not in validated
+        )
         show_validated = request.query_params.get("show_validated") == "1"
         cards = (
-            ("/", "Open gaps", open_gaps, section == "gaps" and not show_validated),
+            ("/", "Too short", open_short, section == "gaps" and not show_validated),
             ("/inventory", "Inventory", len(rows), section == "inventory"),
             ("/not-found", "Not found", counts["not-found"], section == "not-found"),
             ("/errors", "Errors", counts["errors"], section == "errors"),
@@ -205,8 +257,10 @@ def install(app, require_login, render, parse_fields, csrf_token):
         summary += "</div>"
         descriptions = {
             "gaps": (
-                "Runtime differences requiring review, "
-                "not proof of a bad rip."
+                "Too short is listed first. A file that is clearly short "
+                "needs the rip checked. Too long is a different issue, often "
+                "a different cut or the wrong expected runtime, and it can "
+                "still be marked good."
             ),
             "inventory": "All saved result rows from the selected full scan.",
             "not-found": (
@@ -233,13 +287,16 @@ def install(app, require_login, render, parse_fields, csrf_token):
                     for key in ("title", "year", "edition", "status")
                 ).casefold()
             ]
-        selected.sort(
-            key=lambda row: (
-                str(row.get("title", "")).casefold(),
-                str(row.get("year", "")),
-                str(row.get("version", "")),
+        if section == "gaps":
+            selected.sort(key=review_sort_key)
+        else:
+            selected.sort(
+                key=lambda row: (
+                    str(row.get("title", "")).casefold(),
+                    str(row.get("year", "")),
+                    str(row.get("version", "")),
+                )
             )
-        )
         size = 50
         pages = max(1, (len(selected) + size - 1) // size)
         try:
@@ -286,9 +343,10 @@ def install(app, require_login, render, parse_fields, csrf_token):
                 '<div class="table-wrap"><table><thead><tr>'
                 "<th>Title</th><th>Result</th>"
                 '<th class="num">Measured</th><th class="num">Expected</th>'
-                '<th class="num">Difference</th><th>Good to go</th>'
+                '<th class="num">Difference, minutes</th><th>Good to go</th>'
                 "</tr></thead><tbody>"
             )
+            last_group = None
             for row in selected[start : start + size]:
                 actual = number(row.get("actual_minutes"))
                 expected = number(row.get("expected_minutes"))
@@ -321,11 +379,11 @@ def install(app, require_login, render, parse_fields, csrf_token):
                 diff_class = "num diff short" if status == "SHORT_REVIEW" else "num"
                 edition = text(row.get("edition", ""))
                 version = text(row.get("version", ""))
-                measured_label = minutes(row.get("actual_minutes"))
-                expected_label = minutes(row.get("expected_minutes"))
+                measured_clock = clock(row.get("actual_minutes"))
+                expected_clock = clock(row.get("expected_minutes"))
                 runtime_label = (
-                    f"{measured_label} of {expected_label} min"
-                    if measured_label != "—" and expected_label != "—"
+                    f"{measured_clock} of {expected_clock}"
+                    if measured_clock != "—" and expected_clock != "—"
                     else ""
                 )
                 sub = " · ".join(
@@ -347,6 +405,33 @@ def install(app, require_login, render, parse_fields, csrf_token):
                 next_url = request.url.path
                 if request.url.query:
                     next_url += "?" + request.url.query
+                if section == "gaps" and status in ("SHORT_REVIEW", "LONG_OR_DIFFERENT_CUT") and status != last_group:
+                    last_group = status
+                    heading = "Too short" if status == "SHORT_REVIEW" else "Too long"
+                    note = (
+                        "These measured files are short enough to re-check the rip."
+                        if status == "SHORT_REVIEW"
+                        else "Longer than the lookup. Often a different cut or the wrong expected runtime. These can still be marked good."
+                    )
+                    content += (
+                        '<tr class="group"><td colspan="6">'
+                        f"<h2>{heading}</h2><p>{note}</p></td></tr>"
+                    )
+                if difference == "—":
+                    difference_cell = (
+                        f'<td class="{diff_class}" data-label="Difference, minutes">—</td>'
+                    )
+                else:
+                    signed = (
+                        clock(actual - expected)
+                        if actual is not None and expected is not None
+                        else "—"
+                    )
+                    difference_cell = (
+                        f'<td class="{diff_class} duration" data-label="Difference, minutes">'
+                        f'<span class="clock">{signed}</span>'
+                        f"<small>{difference} minutes</small></td>"
+                    )
                 content += (
                     "<tr>"
                     f'<td class="title-cell"><strong>{text(row.get("title", ""))}</strong>'
@@ -354,10 +439,10 @@ def install(app, require_login, render, parse_fields, csrf_token):
                     f'<span class="{bar_class}" style="--fill:{fill}%"><i></i></span>'
                     f"{evidence}</td>"
                     f'<td><span class="{pill}">{text(LABELS.get(status, status))}</span></td>'
-                    f'<td class="num" data-label="Measured">{minutes(row.get("actual_minutes"))}</td>'
-                    f'<td class="num" data-label="Expected">{minutes(row.get("expected_minutes"))}</td>'
-                    f'<td class="{diff_class}" data-label="Difference">{difference}</td>'
-                    '<td><form class="row-action" method="post" action="/validations">'
+                    + duration_cell(row.get("actual_minutes"), "Measured")
+                    + duration_cell(row.get("expected_minutes"), "Expected")
+                    + difference_cell
+                    + '<td><form class="row-action" method="post" action="/validations">'
                     f'<input type="hidden" name="token" value="{text(csrf_token)}">'
                     f'<input type="hidden" name="identity" value="{text(row_identity)}">'
                     f'<input type="hidden" name="next" value="{text(next_url)}">'

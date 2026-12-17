@@ -20,6 +20,7 @@ os.environ["RIPAUDIT_MEDIA"] = str(BASE / "media")
 (BASE / "media").mkdir()
 (BASE / "reports").mkdir()
 
+import audit_views  # noqa: E402
 import auth_store  # noqa: E402
 import engine  # noqa: E402
 import job_store  # noqa: E402
@@ -31,6 +32,23 @@ import main  # noqa: E402
 
 def movie(**values):
     return values
+
+
+class ClockTests(unittest.TestCase):
+    def test_decimal_minutes_become_hours_and_minutes(self):
+        self.assertEqual(audit_views.clock(107.7), "1:48")
+        self.assertEqual(audit_views.clock(48.05), "0:48")
+        self.assertEqual(audit_views.clock(122), "2:02")
+        self.assertEqual(audit_views.minute_words(107.7), "108 minutes")
+
+    def test_shorts_sort_before_longs_and_largest_gap_first(self):
+        rows = [
+            {"status": "LONG_OR_DIFFERENT_CUT", "title": "Long", "short_by_minutes": -10, "version": 1},
+            {"status": "SHORT_REVIEW", "title": "Mild", "short_by_minutes": 6, "version": 1},
+            {"status": "SHORT_REVIEW", "title": "Severe", "short_by_minutes": 40, "version": 1},
+        ]
+        rows.sort(key=audit_views.review_sort_key)
+        self.assertEqual([row["title"] for row in rows], ["Severe", "Mild", "Long"])
 
 
 class ClassificationTests(unittest.TestCase):

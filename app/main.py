@@ -94,7 +94,7 @@ def open_gap_count():
         return sum(
             1
             for row in rows
-            if audit_views.category(row) == "gaps"
+            if row.get("status") == "SHORT_REVIEW"
             and validations.identity(row) not in validated
         )
     except Exception:
@@ -121,7 +121,7 @@ def page(content, navigation=True):
     gaps = open_gap_count()
     gap_chip = gaps if gaps is not None else None
     scope = (
-        f"{gaps} versions still need review"
+        f"{gaps} versions are too short"
         if gaps
         else "No open runtime gaps"
         if gaps == 0
