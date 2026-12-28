@@ -45,3 +45,17 @@
     hide(mark, event);
   });
 })();
+
+(function () {
+  // A checkbox or menu marked data-submit saves as soon as it changes.
+  document.addEventListener("change", function (event) {
+    if (event.target.matches("[data-submit]")) event.target.form.submit();
+  });
+
+  var live = document.querySelector("[data-refresh]");
+  if (live) {
+    setTimeout(function () {
+      location.reload();
+    }, Number(live.dataset.refresh) * 1000);
+  }
+})();
