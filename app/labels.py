@@ -3,13 +3,12 @@
 import preferences
 from web import text
 
-GAPS = ("SHORT_REVIEW", "SLIGHTLY_SHORT", "LONG_OR_DIFFERENT_CUT")
+GAPS = ("SHORT_REVIEW", "LONG_OR_DIFFERENT_CUT")
 NOT_FOUND = ("NO_EXPECTED_RUNTIME", "NOT_IN_PLEX")
 PASS = ("NO_RUNTIME_ISSUE",)
 
 LABELS = {
     "SHORT_REVIEW": "Too short",
-    "SLIGHTLY_SHORT": "Slightly short",
     "LONG_OR_DIFFERENT_CUT": "Too long",
     "NO_RUNTIME_ISSUE": "No runtime issue",
     "NO_EXPECTED_RUNTIME": "Expected runtime unavailable",
@@ -23,13 +22,14 @@ LABELS = {
     "DATA_ERROR": "Unreadable saved result",
 }
 GROUPS = {
-    "SHORT_REVIEW": "These files are short enough to check the rip again.",
-    "SLIGHTLY_SHORT": (
-        "A smaller difference. Trimmed credits and faster PAL discs are common causes."
+    "SHORT_REVIEW": (
+        "Shorter than the published runtime, so the rip may be incomplete. Large gaps are "
+        "the strongest sign. A gap of a few minutes can also be trimmed credits or a "
+        "faster PAL disc."
     ),
     "LONG_OR_DIFFERENT_CUT": (
-        "Longer than expected. Often a different cut or the wrong expected runtime. "
-        "These can still be marked good."
+        "Not a sign of an incomplete rip. Often a different cut or the wrong "
+        "published runtime. These can still be marked good."
     ),
 }
 FILE_NOTES = {
@@ -68,12 +68,8 @@ def explain(status, limits=None):
 
     return {
         "SHORT_REVIEW": (
-            f"The file is short by more than {allowed('high')}. Check the rip. "
-            "This is not proof the rip is incomplete."
-        ),
-        "SLIGHTLY_SHORT": (
-            f"The file is short by more than {allowed('short')}, but not enough to be "
-            "listed as too short."
+            f"The file is short by more than {allowed('short')}. The rip may be incomplete. "
+            "This is not proof that it is."
         ),
         "LONG_OR_DIFFERENT_CUT": (
             f"The file is long by more than {allowed('long')}. This is often a "

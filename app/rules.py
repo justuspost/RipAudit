@@ -41,8 +41,7 @@ def limits(expected, thresholds, source):
         )
 
     floor = TMDB_ROUNDING if source == "TMDB" else 0
-    short = max(smaller("short"), floor)
-    return short, max(smaller("high"), short), max(smaller("long"), floor)
+    return max(smaller("short"), floor), max(smaller("long"), floor)
 
 
 def context():
@@ -97,12 +96,9 @@ def apply(saved, thresholds, known):
 
     gap = expected - actual
     row["short_by_minutes"] = round(gap, 2)
-    short, high, long = limits(expected, thresholds, source)
-    if gap > high:
+    short, long = limits(expected, thresholds, source)
+    if gap > short:
         status = "SHORT_REVIEW"
-        row["reason"] = f"{gap:.1f} minutes short. The limit for this title is {high:.1f}."
-    elif gap > short:
-        status = "SLIGHTLY_SHORT"
         row["reason"] = f"{gap:.1f} minutes short. The limit for this title is {short:.1f}."
     elif -gap > long:
         status = "LONG_OR_DIFFERENT_CUT"

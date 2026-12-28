@@ -30,11 +30,10 @@ class RuleTests(unittest.TestCase):
         for actual, expected, status in (
             (48.05, 122, "SHORT_REVIEW"),
             (120, 122, "NO_RUNTIME_ISSUE"),
-            (119.9, 122, "SLIGHTLY_SHORT"),
-            (117, 122, "SLIGHTLY_SHORT"),
-            (116.9, 122, "SHORT_REVIEW"),
+            (119.9, 122, "SHORT_REVIEW"),
             (114.5, 120, "SHORT_REVIEW"),  # passed in 0.2.3
             (19.5, 24, "SHORT_REVIEW"),  # passed in 0.2.3
+            (22.9, 24, "SHORT_REVIEW"),
             (23.2, 24, "NO_RUNTIME_ISSUE"),  # TMDB rounds to a minute
             (117.03, 113, "NO_RUNTIME_ISSUE"),
             (118.1, 113, "LONG_OR_DIFFERENT_CUT"),
@@ -50,8 +49,8 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(row["status"], "PENDING")
 
     def test_changed_limits_apply_without_a_scan(self):
-        loose = {**LIMITS, "high_minutes": 30.0, "high_percent": 50.0}
-        self.assertEqual(judge(110, 122, limits=loose)["status"], "SLIGHTLY_SHORT")
+        loose = {**LIMITS, "short_minutes": 30.0, "short_percent": 50.0}
+        self.assertEqual(judge(110, 122, limits=loose)["status"], "NO_RUNTIME_ISSUE")
 
     def test_disc_runtime_replaces_tmdb(self):
         known = {"overrides": {"/data/Example.mkv": {"minutes": 100.0, "note": "Case"}}}
@@ -86,7 +85,6 @@ class PreferenceTests(unittest.TestCase):
         for section, key, value in (
             ("thresholds", "short_minutes", -1),
             ("thresholds", "short_minutes", float("nan")),
-            ("thresholds", "high_minutes", 1),
             ("notify", "kind", "email"),
             ("notify", "digest_hour", 24),
         ):

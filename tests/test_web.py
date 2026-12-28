@@ -83,7 +83,7 @@ class WebTests(support.AppCase):
         self.assertEqual(found, sorted(found))
         self.assertNotIn("Northbound", text)
         self.assertIn("0:48</span><small>48 minutes", text)
-        self.assertIn('aria-current="page">Gaps<span class="count-chip">3<', text)
+        self.assertIn('aria-current="page">Gaps<span class="count-chip">4<', text)
 
     def test_filters(self):
         text = self.page("/inventory?q=ferry")
@@ -120,7 +120,7 @@ class WebTests(support.AppCase):
         self.assertEqual(self.post(f"/item/{identity}/match", movie="999").status_code, 422)
         self.post(f"/item/{identity}/match", movie="https://www.themoviedb.org/movie/104-signal")
         row = self.row("Glass Meridian")
-        self.assertEqual((row["expected_minutes"], row["status"]), (104, "SLIGHTLY_SHORT"))
+        self.assertEqual((row["expected_minutes"], row["status"]), (104, "SHORT_REVIEW"))
         self.scan()
         self.assertEqual(self.row("Glass Meridian")["expected_minutes"], 104)
         self.post(f"/item/{identity}/match", clear="1")
@@ -135,7 +135,7 @@ class WebTests(support.AppCase):
         rows = list(csv.DictReader(io.StringIO(self.client.get("/inventory.csv").text)))
         self.assertEqual(len(rows), 10)
         only = self.client.get("/inventory.json?section=gaps&status=SHORT_REVIEW").json()
-        self.assertEqual(len(only["results"]), 3)
+        self.assertEqual(len(only["results"]), 4)
         self.assertEqual(main.audit_views.safe_cell("=1+1"), "'=1+1")
         self.assertEqual(main.audit_views.safe_cell(-3.5), -3.5)
 
@@ -143,7 +143,7 @@ class WebTests(support.AppCase):
         body = self.client.get("/diagnostics.json").text
         for private in ("secret", "127.0.0.1", "Copper", "movies/", "topic"):
             self.assertNotIn(private, body)
-        self.assertEqual(json.loads(body)["results"]["SHORT_REVIEW"], 3)
+        self.assertEqual(json.loads(body)["results"]["SHORT_REVIEW"], 4)
 
     def test_connection_result_sits_beside_its_button(self):
         text = self.post("/settings/test", provider="tmdb").text
@@ -162,11 +162,11 @@ class WebTests(support.AppCase):
         self.assertIn("must start with http", reply.text)
         limits = {key: str(value) for key, value in preferences.DEFAULTS["thresholds"].items()}
         self.assertEqual(self.post("/settings/limits", **limits).status_code, 303)
-        limits.update(high_minutes="60", high_percent="90")
+        limits.update(short_minutes="60", short_percent="90")
         self.post("/settings/limits", **limits)
-        self.assertEqual(self.row("The Night Ferry")["status"], "SLIGHTLY_SHORT")
-        self.assertIn("60 minutes or 90 percent", self.page("/"))
-        limits["high_minutes"] = "1"
+        self.assertEqual(self.row("The Night Ferry")["status"], "NO_RUNTIME_ISSUE")
+        self.assertIn("60 minutes or 90 percent", self.page("/inventory?status=SHORT_REVIEW"))
+        limits["short_minutes"] = "-1"
         self.assertEqual(self.post("/settings/limits", **limits).status_code, 422)
         files = {"minimum_age_minutes": "5", "check_unindexed": "0", "ignore": "*.tmp"}
         mapping = f"/films => {support.MEDIA}/movies"

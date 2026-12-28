@@ -13,8 +13,6 @@ DEFAULTS = {
     "thresholds": {
         "short_minutes": 2.0,
         "short_percent": 3.0,
-        "high_minutes": 5.0,
-        "high_percent": 10.0,
         "long_minutes": 5.0,
         "long_percent": 10.0,
     },
@@ -72,11 +70,6 @@ def validate(data):
             raise ValueError("Limits must be numbers.")
         if not math.isfinite(value) or not 0 <= value <= 600:
             raise ValueError("Limits must be from 0 to 600.")
-    if (
-        limits["high_minutes"] < limits["short_minutes"]
-        or limits["high_percent"] < limits["short_percent"]
-    ):
-        raise ValueError("Too short limits cannot be smaller than Slightly short limits.")
     age = data["minimum_age_minutes"]
     if isinstance(age, bool) or not isinstance(age, int) or not 0 <= age <= 10080:
         raise ValueError("The settling time must be 0 to 10080 minutes.")

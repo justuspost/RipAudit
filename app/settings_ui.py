@@ -30,7 +30,7 @@ DONE = {
     "notify": ("notify", "Notification settings saved."),
     "password": ("password", "Password changed. Other devices were signed out."),
 }
-LIMITS = (("short", "Slightly short"), ("high", "Too short"), ("long", "Too long"))
+LIMITS = (("short", "Too short"), ("long", "Too long"))
 
 
 def check(name, label, on):
@@ -198,7 +198,7 @@ def settings_page(messages=None, status=200):
         (
             "limits",
             "Runtime limits",
-            "A file is listed when its difference is over the minutes or the percent, "
+            "A file is listed when it is off from the published runtime by more than the minutes or the percent, "
             "whichever is smaller for that movie. The percent keeps a large loss in a short "
             "film from being missed.",
             limit_fields(prefs["thresholds"]),

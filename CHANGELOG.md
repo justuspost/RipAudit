@@ -15,7 +15,7 @@ Fixed:
 
 Added:
 
-- Slightly short group, and limits you can change without another scan.
+- Limits you can change without another scan. A file is now flagged when it is more than 2 minutes or 3 percent short, instead of 5 minutes or 5 percent.
 - A page for each file: disc runtime, TMDB match correction, notes, history, and Measure again.
 - Movie files that Plex has not added, path mappings, and file names to ignore.
 - Filters, sorting and JSON export.

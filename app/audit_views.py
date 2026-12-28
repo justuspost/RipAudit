@@ -24,9 +24,8 @@ TITLES = {
 }
 DESCRIPTIONS = {
     "gaps": (
-        "Files that are too short come first, largest gap at the top. Too long is a "
-        "different issue, often a different cut or the wrong expected runtime, and can "
-        "still be marked good."
+        "Files shorter than the published runtime come first, largest gap at the top. "
+        "These are the rips that may be incomplete."
     ),
     "inventory": "Every result from the latest full scan, including the ones that match.",
     "not-found": (

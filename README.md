@@ -39,7 +39,7 @@ To go back, set the image to an earlier version, such as `ghcr.io/justuspost/rip
 
 | Page | Contents |
 |---|---|
-| Gaps | Too short, then slightly short, then too long. Marking a file good to go hides it here. |
+| Gaps | Files that may be incomplete, largest gap first, then files that run long. Marking a file good to go hides it here. |
 | Inventory | Every result, including the ones that match. |
 | Not found | No runtime on TMDB, or a movie file Plex has not added. No file is missing. |
 | Errors | Files that could not be read, files still settling, and failed lookups. |
@@ -52,11 +52,10 @@ Select a title for its details. There you can add a note to a check, enter the r
 
 | Result | Default limit |
 |---|---|
-| Too short | More than 5 minutes or 10 percent short |
-| Slightly short | More than 2 minutes or 3 percent short |
+| Too short, so possibly incomplete | More than 2 minutes or 3 percent short |
 | Too long | More than 5 minutes or 10 percent long |
 
-The smaller of the two limits applies, so a 24-minute film missing 4 minutes is not hidden by a 5-minute allowance. TMDB lists whole minutes, so a difference under 1 minute is never flagged. Changing a limit updates the results at once.
+The smaller of the two limits applies, so a 24-minute film missing 4 minutes is never passed because of a fixed allowance in minutes. TMDB lists whole minutes, so a difference under 1 minute is never flagged. Changing a limit updates the results at once.
 
 A good to go check belongs to one exact file. If the file changes, it returns to review.
 

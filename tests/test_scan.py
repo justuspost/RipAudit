@@ -36,7 +36,7 @@ class ScanTests(support.AppCase):
                 "Copper Harbor": "SHORT_REVIEW",
                 "The Night Ferry": "SHORT_REVIEW",
                 "Paper Lanterns": "SHORT_REVIEW",
-                "Signal Hill": "SLIGHTLY_SHORT",
+                "Signal Hill": "SHORT_REVIEW",
                 "A Quiet Orchard": "NO_RUNTIME_ISSUE",
                 "Northbound": "NO_RUNTIME_ISSUE",
                 "Iron Tide": "LONG_OR_DIFFERENT_CUT",
@@ -204,7 +204,7 @@ class ScanTests(support.AppCase):
         os.utime(target, (1000, 1000))
         fresh = worker.recheck(job["id"], saved)
         self.assertAlmostEqual(fresh["actual_minutes"], 117.4, 1)
-        self.assertEqual(self.statuses()["Copper Harbor"], "SLIGHTLY_SHORT")
+        self.assertEqual(self.statuses()["Copper Harbor"], "SHORT_REVIEW")
 
     def test_old_results_are_pruned(self):
         job_store.KEEP_SCANS = 2
