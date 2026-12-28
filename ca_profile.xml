@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<CommunityApplications>
+  <Profile>RipAudit compares the measured runtime of ripped movies with TMDB and lists the ones to check. It works alongside Plex and never changes media.</Profile>
+  <WebPage>https://github.com/justuspost/RipAudit</WebPage>
+  <Forum>https://github.com/justuspost/RipAudit/issues</Forum>
+  <Icon>https://raw.githubusercontent.com/justuspost/RipAudit/main/docs/assets/ripaudit-icon.png</Icon>
+</CommunityApplications>

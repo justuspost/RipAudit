@@ -1,100 +1,98 @@
 # RipAudit
 
-RipAudit compares each Plex movie version with the TMDB runtime and lists the ones to review: short runtimes, long or different cuts, missing expected runtimes, and file-check errors. It does not modify media. A runtime match is not proof that a rip is complete.
+RipAudit measures each movie file in your Plex library, compares it with the runtime TMDB lists, and shows the ones to check. It is meant to catch rips that stopped early. It only reads media and never changes it. A matching runtime is not proof that a rip is complete.
 
-Version 0.2.1 is the installable container for the scanner that reads a Plex movie library. It is not an Unraid Community Applications listing. The older file-discovery MVP remains on `feature/ripaudit-mvp` and is not this release.
+![The Gaps page](docs/assets/gaps.png)
 
-## Install on the existing Unraid server
+The movies in this picture are made up.
 
-This keeps the current config, scan database, reports, and read-only media mount. It does not delete the previous container.
+## Install
+
+On Unraid, follow [docs/unraid-installation.md](docs/unraid-installation.md). Anywhere else:
 
 ```bash
-cd /mnt/user/appdata/ripaudit
-git clone --branch v0.2.1 --depth 1 https://github.com/justuspost/RipAudit.git src-0.2.1
-docker build -t ripaudit:0.2.1 src-0.2.1
-
-docker stop ripaudit-web
-docker rename ripaudit-web "ripaudit-web-before-0.2.0-$(date +%Y%m%d-%H%M%S)"
-
 docker run -d \
-  --name ripaudit-web \
+  --name ripaudit \
   --restart unless-stopped \
   -p 8787:8787 \
   -e TZ=America/Chicago \
-  -e RIPAUDIT_PORT=8787 \
-  --mount type=bind,src=/mnt/user/appdata/ripaudit/config,dst=/config \
-  --mount type=bind,src=/mnt/user/appdata/ripaudit/state,dst=/state \
-  --mount type=bind,src=/mnt/user/appdata/ripaudit/reports,dst=/reports,readonly \
-  --mount type=bind,src=/mnt/user/media,dst=/data,readonly \
-  ripaudit:0.2.1
+  -e PUID=99 -e PGID=100 \
+  -v /path/to/appdata/config:/config \
+  -v /path/to/appdata/state:/state \
+  -v /path/to/movies:/data:ro \
+  ghcr.io/justuspost/ripaudit:latest
 ```
 
-Open `http://<server>:8787/` and sign in with the existing admin password. Home is the gap list. The menu also has Full inventory, Not found, Errors & warnings, Scans, Settings, and Reports.
+Open port 8787. The first page asks for a setup token, which is in `config/setup-token`. You also need your Plex URL and token, the ID of each movie library, and a free TMDB API Read Access Token.
 
-Plex must report file paths that exist under `/data` in this container. That is the path check the current scanner already uses.
+If Plex shows a different path for the same file, add a path mapping under Settings > Files.
 
 ## Update
 
-From the source checkout:
+`latest` is always the newest release. On Unraid, use **Check for Updates** and **Apply Update**, the same as any other container. With Docker, pull the image and create the container again with the same folders.
 
-```bash
-cd /mnt/user/appdata/ripaudit/src-0.2.1
-git fetch --tags
-git checkout v0.2.1
-docker build -t ripaudit:0.2.1 .
-docker stop ripaudit-web
-docker rm ripaudit-web
-docker run -d \
-  --name ripaudit-web \
-  --restart unless-stopped \
-  -p 8787:8787 \
-  -e TZ=America/Chicago \
-  -e RIPAUDIT_PORT=8787 \
-  --mount type=bind,src=/mnt/user/appdata/ripaudit/config,dst=/config \
-  --mount type=bind,src=/mnt/user/appdata/ripaudit/state,dst=/state \
-  --mount type=bind,src=/mnt/user/appdata/ripaudit/reports,dst=/reports,readonly \
-  --mount type=bind,src=/mnt/user/media,dst=/data,readonly \
-  ripaudit:0.2.1
-```
+Settings, results, checks and sign-ins are in `/config` and `/state`, so they are kept. Before a release changes the database, RipAudit saves a copy beside it, named `ripaudit.sqlite3.before-v1-<time>.bak`. A scan that an update interrupts starts again by itself.
 
-Do not delete `/mnt/user/appdata/ripaudit/config` or `/mnt/user/appdata/ripaudit/state`. Those hold the credentials, scan history, and validation checks.
+To go back, set the image to an earlier version, such as `ghcr.io/justuspost/ripaudit:0.2.3`.
 
-When `ghcr.io/justuspost/ripaudit:0.2.1` is public, Unraid can use that image instead of a local build. The template is `unraid/ripaudit.xml`. Changing the published host port is done in the container settings, then the container is recreated. The Settings page cannot do that.
-
-## New install
-
-Use the same `docker run` with empty config and state directories. On first open, read the setup token from `/mnt/user/appdata/ripaudit/config/setup-token`, then create the admin password and enter the Plex and TMDB settings. The token is not shown in the browser.
-
-## What the pages mean
+## Pages
 
 | Page | Contents |
 |---|---|
-| Home / Gaps | Runtime differences. Validated rows are hidden until you choose Show validated. |
-| Full inventory | Every result row from the latest completed full scan, including passes. |
-| Not found | No expected runtime. This does not mean the file is missing. |
-| Errors & warnings | Probe warnings, file-check failures, and other non-gap statuses. |
-| Scans | Start a full scan, or set the hours between automatic full scans. 0 turns the timer off. |
-| Settings | Plex, TMDB, password, and connection tests. Blank token fields keep the stored token. |
-| Reports | Older CSV files already saved in `/reports`. |
+| Gaps | Too short, then slightly short, then too long. Marking a file good to go hides it here. |
+| Inventory | Every result, including the ones that match. |
+| Not found | No runtime on TMDB, or a movie file Plex has not added. No file is missing. |
+| Errors | Files that could not be read, files still settling, and failed lookups. |
+| Scans | Start a scan, set the timer, and see earlier scans. |
+| Settings | Connections, runtime limits, path mappings, notifications and password. |
 
-The validation check is per version. A later scan records file size and modification time. If that identity changes, the check no longer applies and the row returns to Gaps.
+Select a title for its details. There you can add a note to a check, enter the runtime from the disc case, correct a wrong TMDB match, or measure the file again.
 
-## Rollback
+## How a file is judged
 
-```bash
-docker stop ripaudit-web
-docker rm ripaudit-web
-docker rename ripaudit-web-before-0.2.0-<timestamp> ripaudit-web
-docker start ripaudit-web
-```
+| Result | Default limit |
+|---|---|
+| Too short | More than 5 minutes or 10 percent short |
+| Slightly short | More than 2 minutes or 3 percent short |
+| Too long | More than 5 minutes or 10 percent long |
 
-Use the timestamped name created by the install command. The old container still has the previous host-network startup command.
+The smaller of the two limits applies, so a 24-minute film missing 4 minutes is not hidden by a 5-minute allowance. TMDB lists whole minutes, so a difference under 1 minute is never flagged. Changing a limit updates the results at once.
+
+A good to go check belongs to one exact file. If the file changes, it returns to review.
+
+If the media folder is empty, or most files are missing, the scan fails and the earlier results are kept.
+
+## Settings from the container
+
+| Variable | Default | Use |
+|---|---|---|
+| `PUID`, `PGID` | `99`, `100` | The user and group that run RipAudit. They must be able to read your media. |
+| `TZ` | `America/Chicago` | Time zone for the pages and the daily summary. |
+| `RIPAUDIT_PORT` | `8787` | Port inside the container. |
+| `RIPAUDIT_SECURE_COOKIE` | off | Set to `1` if you only open RipAudit over HTTPS. |
+| `RIPAUDIT_ACCESS_LOG` | off | Set to `1` to log each request. |
+
+## Back up
+
+Stop the container and copy the `config` and `state` folders. To restore, put them back and start the container. `config` holds your Plex and TMDB tokens, so keep the copy private.
+
+## Privacy and security
+
+RipAudit contacts your Plex server, TMDB, and an ntfy server or webhook if you set one. TMDB receives movie IDs only. There is no telemetry. See [SECURITY.md](SECURITY.md).
 
 ## Development
 
 ```bash
-pip install -r requirements.txt
-python -m unittest discover -s tests -v
+pip install -r requirements.txt -r requirements-dev.txt   # ffmpeg is also needed
+ruff check . && ruff format --check .
+python -m unittest discover -s tests
+python scripts/container_test.py IMAGE ghcr.io/justuspost/ripaudit:latest
 ```
 
-Tests do not call Plex or TMDB. They do not prove a full-library scan on a server.
+The tests use stand-ins for Plex and TMDB. The last command installs the published image, updates it to `IMAGE` on the same folders, and rolls back.
+
+To release, change `app/version.py`, add the same version to `CHANGELOG.md`, and merge to `main`. The release workflow runs every test, then publishes the image and moves `latest`. A merge without a new version is tested but not published.
+
+## Credits
+
+This product uses the TMDB API but is not endorsed or certified by TMDB. RipAudit is not affiliated with Plex, TMDB or Unraid. The Inter font is included under the [SIL Open Font License](app/static/inter-OFL.txt). RipAudit is available under the [MIT License](LICENSE).

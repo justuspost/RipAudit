@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.3.0
+
+Update from 0.2.x without changing the container. Sign in once on the new sign-in page with your existing password. Results and good to go checks are kept.
+
+Fixed:
+
+- An empty or unmounted media share replaced the results with missing files. The scan now fails and keeps the earlier results. The same applies when Plex stops answering.
+- Large losses in short films were passed. A 24-minute film missing 4.5 minutes was within the old 5-minute allowance. The smaller of the minute and percent limits now applies.
+- A scan stopped by an update or restart waited for the next timer run. It now starts again by itself. A failed scan is tried again within the hour.
+- Test Plex passed with a wrong token. It now checks the token and the library IDs.
+- The FFprobe message behind a probe warning was not saved.
+- A crafted link could send a browser to another site after a form was saved. Exported titles can no longer run as spreadsheet formulas.
+
+Added:
+
+- Slightly short group, and limits you can change without another scan.
+- A page for each file: disc runtime, TMDB match correction, notes, history, and Measure again.
+- Movie files that Plex has not added, path mappings, and file names to ignore.
+- Filters, sorting and JSON export.
+- ntfy and webhook notifications.
+- Diagnostics download without tokens, titles or paths.
+
+Changed:
+
+- RipAudit runs as PUID and PGID, 99:100 by default, instead of root.
+- A sign-in page replaces the browser prompt. New passwords need 12 characters; existing ones still work.
+- Unchanged files are not measured again, and TMDB runtimes are reused for 30 days.
+- Results are kept for the last 10 scans.
+- The database is copied before its format changes.
+- `latest` moves only after a test that installs the previous release, updates it, and rolls back.
+
 ## 0.2.3
 
 A connection test result appears beside its button. There is no IMDb test: the scan only connects to Plex and TMDB.
