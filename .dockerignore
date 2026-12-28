@@ -1,11 +1,5 @@
-.git
-.github
-tests
-docs
-config
-appdata
+*
+!app
+!docker
+!requirements.txt
 **/__pycache__
-*.db
-*.mkv
-*.mp4
-.venv
