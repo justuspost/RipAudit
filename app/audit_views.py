@@ -1,135 +1,77 @@
 import csv
 import io
 import json
-import math
-import sqlite3
 from collections import Counter
-from html import escape
+from datetime import datetime
 from urllib.parse import urlencode
 
-from fastapi import Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse, Response
-
-import paths
+import inventory
+import preferences
 import validations
+import web
+from fastapi import Depends, HTTPException, Request
+from fastapi.responses import RedirectResponse, Response
+from labels import GAPS, GROUPS, LABELS, category, note_words, result_mark
+from rules import number
+from web import text
 
-GAPS = {"SHORT_REVIEW", "LONG_OR_DIFFERENT_CUT"}
-NOT_FOUND = {"NO_EXPECTED_RUNTIME"}
-PASS = {"NO_RUNTIME_ISSUE"}
-
-EXPLANATIONS = {
-    "SHORT_REVIEW": (
-        "The measured file is shorter than the TMDB runtime by more than "
-        "5 minutes or 5 percent, whichever is larger. Check the rip. "
-        "This is not proof the rip is incomplete."
-    ),
-    "LONG_OR_DIFFERENT_CUT": (
-        "The measured file is longer than the TMDB runtime by more than "
-        "5 minutes or 5 percent. This is often a different cut or the "
-        "wrong expected runtime, not the same problem as a short rip."
-    ),
-    "PROBE_WARNING_REVIEW": (
-        "FFprobe returned a duration and also wrote to its error output. "
-        "The measured runtime was still within 5 minutes or 5 percent of "
-        "the TMDB runtime, so this is not classified as too short or too "
-        "long. The exact FFprobe message was not saved."
-    ),
-    "NO_RUNTIME_ISSUE": (
-        "The measured runtime is within 5 minutes or 5 percent of the TMDB "
-        "runtime, whichever is larger. This is not proof the rip is complete."
-    ),
-    "NO_EXPECTED_RUNTIME": (
-        "No expected runtime is available from TMDB. The movie may be "
-        "unmatched or the provider has no runtime. The file is not missing "
-        "from the archive."
-    ),
-    "FILE_CHECK_ERROR": (
-        "The file could not be measured. It may be missing, still changing, "
-        "outside the media folder, or unreadable by FFprobe."
-    ),
-    "TMDB_LOOKUP_ERROR": (
-        "TMDB could not be reached or did not return a usable runtime for "
-        "this title."
-    ),
-    "PLEX_ERROR": "Plex did not return metadata for this movie.",
-    "NO_MEDIA": "Plex returned the movie but no media file.",
-    "DATA_ERROR": "The saved result could not be read.",
+PAGE_SIZE = 50
+TITLES = {
+    "gaps": "Gaps",
+    "inventory": "Full inventory",
+    "not-found": "Not found",
+    "errors": "Errors & warnings",
 }
-
-
-def result_mark(status, note=""):
-    label = LABELS.get(status, status or "Unknown")
-    explanation = EXPLANATIONS.get(
-        status,
-        "This result does not match a known review category.",
-    )
-    detail = str(note or "").strip()
-    extra = f"<p>{text(detail)}</p>" if detail else ""
-    return (
-        f'<span class="result" tabindex="0">'
-        f'<span class="pill {pill_class(status)}">{text(label)}</span>'
-        f'<span class="popup" role="tooltip">{text(explanation)}{extra}</span>'
-        "</span>"
-    )
-
-
-def pill_class(status):
-    if status == "SHORT_REVIEW":
-        return "short"
-    if status in {
-        "FILE_CHECK_ERROR",
-        "PROBE_WARNING_REVIEW",
-        "PLEX_ERROR",
-        "TMDB_LOOKUP_ERROR",
-        "DATA_ERROR",
-    }:
-        return "bad"
-    return ""
-
-
-LABELS = {
-    "NO_RUNTIME_ISSUE": "No runtime issue",
-    "SHORT_REVIEW": "Too short",
-    "LONG_OR_DIFFERENT_CUT": "Too long",
-    "PROBE_WARNING_REVIEW": "Probe warning",
-    "NO_EXPECTED_RUNTIME": "Expected runtime unavailable",
-    "FILE_CHECK_ERROR": "File-check error",
-    "TMDB_LOOKUP_ERROR": "TMDB lookup error",
-    "PLEX_ERROR": "Plex metadata error",
-    "NO_MEDIA": "No media",
-    "DATA_ERROR": "Unreadable saved result",
+DESCRIPTIONS = {
+    "gaps": (
+        "Files shorter than the published runtime come first, largest gap at the top. "
+        "These are the rips that may be incomplete."
+    ),
+    "inventory": "Every result from the latest full scan, including the ones that match.",
+    "not-found": (
+        "There is no expected runtime to compare with, or Plex does not list the file. "
+        "It does not mean a file is missing from your archive."
+    ),
+    "errors": (
+        "Files that could not be measured, files still settling, and lookups that "
+        "failed. These are separate from runtime gaps."
+    ),
 }
-
-
-def text(value):
-    if value is None:
-        return ""
-    if isinstance(value, (dict, list)):
-        value = json.dumps(value, ensure_ascii=False)
-    return escape(str(value), quote=True)
-
-
-def number(value):
-    try:
-        result = float(value)
-        return result if math.isfinite(result) else None
-    except (ValueError, TypeError):
-        return None
-
-
-def minutes(value):
-    value = number(value)
-    return "—" if value is None else f"{value:.2f}"
+SORTS = {
+    "": "Default order",
+    "title": "Title",
+    "year": "Newest year",
+    "added": "Recently added",
+    "short": "Shortest against expected",
+    "long": "Longest against expected",
+}
+FIELDS = (
+    "title",
+    "year",
+    "edition",
+    "library",
+    "version",
+    "status",
+    "actual_minutes",
+    "expected_minutes",
+    "expected_source",
+    "short_by_minutes",
+    "validated",
+    "tmdb_id",
+    "video",
+    "audio",
+    "subtitles",
+    "files",
+    "note",
+)
 
 
 def clock(value):
     total = number(value)
     if total is None:
         return "—"
-    sign = "−" if total < 0 else ""
-    whole = int(round(abs(total)))
-    hours, mins = divmod(whole, 60)
-    return f"{sign}{hours}:{mins:02d}"
+    hours, mins = divmod(int(round(abs(total))), 60)
+    return f"{'−' if total < 0 and (hours or mins) else ''}{hours}:{mins:02d}"
 
 
 def minute_words(value):
@@ -137,470 +79,352 @@ def minute_words(value):
     if total is None:
         return ""
     shown = int(round(abs(total)))
-    unit = "minute" if shown == 1 else "minutes"
-    return f"{shown} {unit}"
+    return f"{shown} {'minute' if shown == 1 else 'minutes'}"
 
 
 def duration_cell(value, label):
     words = minute_words(value)
-    detail = f'<small>{words}</small>' if words else ""
+    detail = f"<small>{words}</small>" if words else ""
     return (
         f'<td class="num duration" data-label="{label}">'
         f'<span class="clock">{clock(value)}</span>{detail}</td>'
     )
 
 
-def category(row):
-    status = row.get("status", "")
-    if status in GAPS:
-        return "gaps"
-    if status in NOT_FOUND:
-        return "not-found"
-    if status in PASS:
-        return "pass"
-    return "errors"
-
-
-def load_inventory():
-    db = sqlite3.connect(
-        f"file:{paths.state_file()}?mode=ro", uri=True
-    )
-    db.row_factory = sqlite3.Row
-    try:
-        job = db.execute(
-            "SELECT id, finished_at FROM jobs "
-            "WHERE status='completed' AND movie_limit=0 "
-            "ORDER BY finished_at DESC, created_at DESC LIMIT 1"
-        ).fetchone()
-        if job is None:
-            return None, []
-        rows = []
-        for record in db.execute(
-            "SELECT payload FROM results WHERE job_id=? ORDER BY id",
-            (job["id"],),
-        ):
-            try:
-                payload = json.loads(record["payload"])
-                if not isinstance(payload, dict):
-                    raise ValueError()
-            except (ValueError, TypeError):
-                payload = {
-                    "title": "Unreadable saved result",
-                    "status": "DATA_ERROR",
-                    "note": "The stored result could not be decoded.",
-                }
-            rows.append(payload)
-        return dict(job), rows
-    finally:
-        db.close()
-
-
-def review_sort_key(row):
-    status = row.get("status")
-    short_first = 0 if status == "SHORT_REVIEW" else 1
-    delta = number(row.get("short_by_minutes"))
-    magnitude = -(abs(delta) if delta is not None else 0)
+def difference_cell(row):
+    short = number(row.get("short_by_minutes"))
+    style = "num diff short" if row["status"] == "SHORT_REVIEW" else "num diff"
+    if short is None:
+        return f'<td class="{style}" data-label="Difference">—</td>'
     return (
-        short_first,
-        magnitude,
+        f'<td class="{style} duration" data-label="Difference">'
+        f'<span class="clock">{clock(-short)}</span>'
+        f"<small>{-short + 0.0:+.1f} minutes</small></td>"
+    )
+
+
+def title_key(row):
+    return (
         str(row.get("title", "")).casefold(),
+        str(row.get("year", "")),
         str(row.get("version", "")),
     )
 
 
-def selected_rows(rows, section, validated, show_validated):
-    chosen = []
+def review_key(row):
+    gap = number(row.get("short_by_minutes")) or 0
+    return (GAPS.index(row["status"]), -abs(gap), title_key(row))
+
+
+def added(row):
+    return int(number(row.get("added_at")) or 0)
+
+
+def arrange(rows, section, sort):
+    rows = sorted(rows, key=title_key)
+    if sort == "year":
+        rows.sort(key=lambda row: number(row.get("year")) or 0, reverse=True)
+    elif sort == "added":
+        rows.sort(key=added, reverse=True)
+    elif sort in ("short", "long"):
+        sign = -1 if sort == "short" else 1
+        known = [row for row in rows if number(row["short_by_minutes"]) is not None]
+        known.sort(key=lambda row: sign * row["short_by_minutes"])
+        rows = known + [row for row in rows if number(row["short_by_minutes"]) is None]
+    elif sort != "title" and section == "gaps":
+        rows.sort(key=review_key)
+    return rows
+
+
+class Filters:
+    def __init__(self, request):
+        get = request.query_params.get
+        self.q = get("q", "").strip()[:200]
+        self.status = get("status", "")
+        self.library = get("library", "")
+        self.since = get("since", "")
+        self.sort = get("sort", "")
+        self.show_validated = "1" if get("show_validated") == "1" else ""
+        try:
+            self.added_after = datetime.strptime(self.since, "%Y-%m-%d").timestamp()
+        except (ValueError, OverflowError):
+            self.since, self.added_after = "", 0
+
+    def query(self, **changes):
+        names = ("q", "status", "library", "since", "sort", "show_validated")
+        values = {**{name: getattr(self, name) for name in names}, **changes}
+        return urlencode({key: value for key, value in values.items() if value})
+
+    def keep(self, row):
+        if self.status and row["status"] != self.status:
+            return False
+        if self.library and row.get("library", "") != self.library:
+            return False
+        if self.added_after and added(row) < self.added_after:
+            return False
+        searched = ("title", "year", "edition", "files")
+        words = " ".join(str(row.get(key, "")) for key in searched)
+        return self.q.casefold() in words.casefold()
+
+
+def select(name, label, options, chosen):
+    choices = "".join(
+        f'<option value="{text(value)}"{" selected" if value == chosen else ""}>'
+        f"{text(shown)}</option>"
+        for value, shown in options
+    )
+    return f'<select name="{name}" aria-label="{label}" data-submit>{choices}</select>'
+
+
+def toolbar(filters, rows):
+    present = {row["status"] for row in rows}
+    statuses = [(key, name) for key, name in LABELS.items() if key in present]
+    libraries = sorted({row["library"] for row in rows if row.get("library")})
+    hidden = (
+        '<input type="hidden" name="show_validated" value="1">' if filters.show_validated else ""
+    )
+    form = (
+        f'<form method="get" class="filters">{hidden}'
+        f'<input name="q" type="search" value="{text(filters.q)}" '
+        'placeholder="Title, year, edition or file" aria-label="Search">'
+    )
+    if len(statuses) > 1 or filters.status:
+        form += select("status", "Result", [("", "All results"), *statuses], filters.status)
+    if len(libraries) > 1 or filters.library:
+        choices = [("", "All libraries"), *((name, name) for name in libraries)]
+        form += select("library", "Library", choices, filters.library)
+    form += select("sort", "Sort", SORTS.items(), filters.sort)
+    if any(added(row) for row in rows):
+        form += (
+            '<label class="since">Added since <input name="since" type="date" '
+            f'value="{text(filters.since)}" data-submit></label>'
+        )
+    return form + '<button class="secondary" type="submit">Search</button></form>'
+
+
+def validate_form(row, target):
+    checked = " checked" if row["validated"] else ""
+    return (
+        '<form class="row-action" method="post" action="/validations">'
+        + web.csrf_field()
+        + f'<input type="hidden" name="identity" value="{row["identity"]}">'
+        f'<input type="hidden" name="next" value="{text(target)}">'
+        '<input type="hidden" name="validated" value="0">'
+        f'<label class="check"><input type="checkbox" name="validated" value="1"{checked} '
+        'data-submit aria-label="Validated — good to go"> Good to go</label>'
+        '<noscript><button class="quiet" type="submit">Save</button></noscript></form>'
+    )
+
+
+def runtime_bar(row):
+    actual = number(row.get("actual_minutes"))
+    expected = number(row.get("expected_minutes"))
+    if not actual or not expected:
+        return ""
+    kinds = {"SHORT_REVIEW": " short", "LONG_OR_DIFFERENT_CUT": " long"}
+    fill = max(0, min(100, round(actual / expected * 100)))
+    return (
+        f'<span class="runtime{kinds.get(row["status"], "")}" style="--fill:{fill}%"><i></i></span>'
+    )
+
+
+def subtitle(row):
+    version = str(row.get("version") or "")
+    parts = (
+        row.get("year"),
+        row.get("edition"),
+        f"Version {version}" if version not in ("", "1") else "",
+        row.get("library"),
+        row.get("video"),
+    )
+    return " · ".join(text(part) for part in parts if part)
+
+
+def table(rows, section, filters, target, limits):
+    content = (
+        '<div class="table-wrap"><table><thead><tr><th>Title</th><th>Result</th>'
+        '<th class="num">Measured</th><th class="num">Expected</th>'
+        '<th class="num">Difference</th><th>Good to go</th></tr></thead><tbody>'
+    )
+    group = None
     for row in rows:
-        if section != "inventory" and category(row) != section:
-            continue
-        if (
-            section == "gaps"
-            and not show_validated
-            and validations.identity(row) in validated
-        ):
-            continue
-        chosen.append(row)
-    return chosen
+        status = row["status"]
+        if section == "gaps" and not filters.sort and status != group:
+            group = status
+            content += (
+                f'<tr class="group"><td colspan="6"><h2>{LABELS[status]}</h2>'
+                f"<p>{GROUPS[status]}</p></td></tr>"
+            )
+        content += (
+            f'<tr><td class="title-cell"><a href="/item/{row["identity"]}"><strong>'
+            f"{text(row.get('title') or 'Untitled')}</strong></a>"
+            f'<span class="sub">{subtitle(row)}</span>{runtime_bar(row)}</td>'
+            f"<td>{result_mark(row, limits)}</td>"
+            + duration_cell(row.get("actual_minutes"), "Measured")
+            + duration_cell(row.get("expected_minutes"), "Expected")
+            + difference_cell(row)
+            + f"<td>{validate_form(row, target)}</td></tr>"
+        )
+    return content + "</tbody></table></div>"
 
 
-def safe_next(value):
-    if (
-        not isinstance(value, str)
-        or not value.startswith("/")
-        or value.startswith("//")
-        or "\\" in value
-        or "\n" in value
-        or "\r" in value
+def view(request, section):
+    job, rows = inventory.load()
+    if job is None:
+        return web.page(
+            f"<h1>{text(TITLES[section])}</h1>"
+            '<p class="finding">No full scan has completed yet.</p>'
+            '<div class="actions"><a class="button" href="/jobs">Open scans</a></div>',
+            gaps=None,
+        )
+    counts = Counter(category(row["status"]) for row in rows)
+    open_short = sum(row["status"] == "SHORT_REVIEW" and not row["validated"] for row in rows)
+    members = [row for row in rows if section == "inventory" or category(row["status"]) == section]
+    good = sum(row["validated"] for row in members)
+    filters = Filters(request)
+    if section == "gaps" and not filters.show_validated:
+        members = [row for row in members if not row["validated"]]
+    selected = arrange([row for row in members if filters.keep(row)], section, filters.sort)
+
+    summary = '<div class="counts">'
+    for href, name, label, count in (
+        ("/", "gaps", "Too short", open_short),
+        ("/inventory", "inventory", "Inventory", len(rows)),
+        ("/not-found", "not-found", "Not found", counts["not-found"]),
+        ("/errors", "errors", "Errors", counts["errors"]),
     ):
-        return "/"
+        chosen = " selected" if name == section else ""
+        summary += (
+            f'<a class="count{chosen}" href="{href}"><small>{label}</small>'
+            f'<span class="num">{count}</span></a>'
+        )
+    summary += "</div>"
+
+    pages = max(1, -(-len(selected) // PAGE_SIZE))
+    try:
+        current = max(1, min(int(request.query_params.get("page", "1")), pages))
+    except ValueError:
+        current = 1
+    start = (current - 1) * PAGE_SIZE
+    shown = selected[start : start + PAGE_SIZE]
+    meta = [f"{len(selected)} {'row' if len(selected) == 1 else 'rows'}"]
+    if section == "gaps" and good:
+        verb, flag = ("Hide", "") if filters.show_validated else ("Show", "1")
+        link = f"/?{filters.query(show_validated=flag)}"
+        meta.append(f'<a href="{text(link)}">{verb} {good} validated</a>')
+    scanned = web.when(job["finished_at"])
+    meta.append(f'<a href="/jobs/{text(job["id"])}">Scanned {scanned}</a>')
+    export = text(filters.query(section=section))
+    meta.append(f'<a href="/inventory.csv?{export}">CSV</a>')
+    meta.append(f'<a href="/inventory.json?{export}">JSON</a>')
+    here = request.url.path + ("?" + request.url.query if request.url.query else "")
+    notice = {
+        "1": "Marked good to go. It stays out of Gaps until the file changes.",
+        "0": "The good to go check was removed.",
+    }.get(request.query_params.get("validated", ""), "")
+    content = (
+        f'<h1>{text(TITLES[section])}</h1><p class="finding">{DESCRIPTIONS[section]}</p>'
+        f"{web.banner(notice)}{summary}"
+        f'<div class="toolbar">{toolbar(filters, members)}'
+        f'<p class="meta">{" · ".join(meta)}</p></div>'
+    )
+    if not shown:
+        content += '<p class="empty">No titles in this view.</p>'
+        return web.page(content, gaps=open_short)
+    limits = preferences.load()["thresholds"]
+    content += table(shown, section, filters, web.safe_next(here), limits)
+    content += f'<p class="pager"><span>{start + 1}–{start + len(shown)} of {len(selected)}</span>'
+    for target, label, wanted in (
+        (current - 1, "Previous", current > 1),
+        (current + 1, "Next", current < pages),
+    ):
+        if wanted:
+            link = f"{request.url.path}?{filters.query(page=target)}"
+            content += f'<a href="{text(link)}">{label}</a>'
+    return web.page(content + "</p>", gaps=open_short)
+
+
+def safe_cell(value):
+    """Stop a spreadsheet from running a title as a formula."""
+    if isinstance(value, list):
+        value = ", ".join(map(str, value))
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
     return value
 
 
-def install(app, require_login, render, parse_fields, csrf_token):
-    def find_row(identity):
-        _job, rows = load_inventory()
-        for row in rows:
-            if validations.identity(row) == identity:
-                return row
-        return None
+def exported(request):
+    job, rows = inventory.load()
+    if job is None:
+        raise HTTPException(status_code=404, detail="No full scan")
+    section = request.query_params.get("section", "inventory")
+    filters = Filters(request)
+    if section in TITLES and section != "inventory":
+        rows = [row for row in rows if category(row["status"]) == section]
+    if section == "gaps" and not filters.show_validated:
+        rows = [row for row in rows if not row["validated"]]
+    result = []
+    for row in arrange([row for row in rows if filters.keep(row)], section, filters.sort):
+        item = {key: row.get(key, "") for key in FIELDS}
+        item["validated"] = "yes" if row["validated"] else "no"
+        notes = (row["reason"], row.get("probe_warning"), note_words(row.get("note")))
+        item["note"] = " ".join(filter(None, notes))
+        result.append(item)
+    return job, result
 
-    @app.post("/validations", dependencies=[Depends(require_login)])
-    async def save_validation(request: Request):
-        from fastapi.responses import RedirectResponse
 
-        fields = await parse_fields(request)
-        identity = fields.get("identity", [""])[0]
-        if not identity or len(fields.get("identity", [])) != 1:
-            raise HTTPException(status_code=400, detail="Invalid validation")
-        try:
-            row = find_row(identity)
-        except (sqlite3.Error, OSError):
-            raise HTTPException(status_code=500, detail="Results unavailable")
-        if row is None:
-            raise HTTPException(status_code=404, detail="Result not in the latest full scan")
-        checked = fields.get("validated", ["0"])[-1] == "1"
-        if checked:
-            validations.set_validated(row)
-        else:
-            validations.clear_validated(row)
-        target = safe_next(fields.get("next", ["/"])[0])
-        joiner = "&" if "?" in target else "?"
-        return RedirectResponse(
-            target + joiner + "validated=1", status_code=303
-        )
+def attachment(body, media_type, name):
+    return Response(
+        body,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{name}"', **web.NO_STORE},
+    )
 
-    def view(request, section):
-        titles = {
-            "gaps": "Gaps",
-            "inventory": "Full inventory",
-            "not-found": "Not found",
-            "errors": "Errors & warnings",
-        }
-        try:
-            job, rows = load_inventory()
-            validated = validations.validated_ids()
-        except (sqlite3.Error, OSError):
-            return render(
-                "<h1>Inventory unavailable</h1>"
-                "<p>The saved scan results could not be read.</p>"
-                '<p><a href="/jobs">Open scans</a></p>'
-            )
 
-        if job is None:
-            return render(
-                f"<h1>{titles[section]}</h1>"
-                "<p>No completed full-library scan is available.</p>"
-                '<p><a href="/jobs">Start a full scan</a></p>'
-            )
+def install(app):
+    signed_in = [Depends(web.require_login)]
 
-        counts = Counter(category(row) for row in rows)
-        validated_gaps = sum(
-            1
-            for row in rows
-            if category(row) == "gaps" and validations.identity(row) in validated
-        )
-        open_short = sum(
-            1
-            for row in rows
-            if row.get("status") == "SHORT_REVIEW"
-            and validations.identity(row) not in validated
-        )
-        open_long = sum(
-            1
-            for row in rows
-            if row.get("status") == "LONG_OR_DIFFERENT_CUT"
-            and validations.identity(row) not in validated
-        )
-        show_validated = request.query_params.get("show_validated") == "1"
-        cards = (
-            ("/", "Too short", open_short, section == "gaps" and not show_validated),
-            ("/inventory", "Inventory", len(rows), section == "inventory"),
-            ("/not-found", "Not found", counts["not-found"], section == "not-found"),
-            ("/errors", "Errors", counts["errors"], section == "errors"),
-        )
-        summary = '<div class="counts">'
-        for href, label, count, selected in cards:
-            summary += (
-                f'<a class="count{" selected" if selected else ""}" href="{href}">'
-                f"<small>{label}</small><span class=\"num\">{count}</span></a>"
-            )
-        summary += "</div>"
-        descriptions = {
-            "gaps": (
-                "Too short is listed first. A file that is clearly short "
-                "needs the rip checked. Too long is a different issue, often "
-                "a different cut or the wrong expected runtime, and it can "
-                "still be marked good."
-            ),
-            "inventory": "All saved result rows from the selected full scan.",
-            "not-found": (
-                "No expected runtime is available. This may indicate "
-                "missing metadata or an unresolved match; it does not "
-                "mean a file is missing from your archive."
-            ),
-            "errors": (
-                "Probe warnings, file-check failures, and other "
-                "unclassified statuses. These are separate from "
-                "measured runtime gaps."
-            ),
-        }
-        query = request.query_params.get("q", "").strip()
-        selected = selected_rows(rows, section, validated, show_validated)
-        if query:
-            needle = query.casefold()
-            selected = [
-                row
-                for row in selected
-                if needle
-                in " ".join(
-                    str(row.get(key, ""))
-                    for key in ("title", "year", "edition", "status")
-                ).casefold()
-            ]
-        if section == "gaps":
-            selected.sort(key=review_sort_key)
-        else:
-            selected.sort(
-                key=lambda row: (
-                    str(row.get("title", "")).casefold(),
-                    str(row.get("year", "")),
-                    str(row.get("version", "")),
-                )
-            )
-        size = 50
-        pages = max(1, (len(selected) + size - 1) // size)
-        try:
-            current_page = int(request.query_params.get("page", "1"))
-        except ValueError:
-            current_page = 1
-        current_page = max(1, min(current_page, pages))
-        start = (current_page - 1) * size
-        notice = (
-            '<div class="banner" role="status">Validation saved. '
-            "Open gaps hide it until the file changes or you clear the check.</div>"
-            if request.query_params.get("validated") == "1"
-            else ""
-        )
-        if section == "gaps" and show_validated:
-            toggle = f'<a href="/">Hide {validated_gaps} validated</a>'
-        elif section == "gaps":
-            toggle = f'<a href="/?show_validated=1">Show {validated_gaps} validated</a>'
-        else:
-            toggle = ""
-        content = (
-            f"<h1>{titles[section]}</h1>"
-            f'<p class="finding">{descriptions[section]}</p>'
-            f"{notice}{summary}"
-            '<div class="toolbar"><form method="get">'
-            + (
-                '<input type="hidden" name="show_validated" value="1">'
-                if show_validated
-                else ""
-            )
-            + f'<input name="q" value="{text(query)}" '
-            'placeholder="Search title, year or edition" aria-label="Search"> '
-            '<button class="secondary" type="submit">Search</button>'
-            "</form>"
-            f'<p class="meta">{len(selected)} rows'
-            f"{(' · ' + toggle) if toggle else ''}"
-            f' · <a href="/jobs/{text(job["id"])}">Full scan {text(str(job["finished_at"])[:16].replace("T", " "))}</a>'
-            ' · <a href="/inventory.csv">CSV</a></p></div>'
-        )
-        if not selected:
-            content += '<p class="empty">No titles in this view.</p>'
-        else:
-            content += (
-                '<div class="table-wrap"><table><thead><tr>'
-                "<th>Title</th><th>Result</th>"
-                '<th class="num">Measured</th><th class="num">Expected</th>'
-                '<th class="num">Difference, minutes</th><th>Good to go</th>'
-                "</tr></thead><tbody>"
-            )
-            last_group = None
-            for row in selected[start : start + size]:
-                actual = number(row.get("actual_minutes"))
-                expected = number(row.get("expected_minutes"))
-                difference = (
-                    "—"
-                    if actual is None or expected is None
-                    else f"{actual - expected:+.2f}"
-                )
-                status = str(row.get("status", "UNKNOWN"))
-                files = row.get("files", [])
-                if isinstance(files, list):
-                    files = "\n".join(
-                        item if isinstance(item, str) else json.dumps(item)
-                        for item in files
-                    )
-                fill = 0
-                bar_class = "runtime"
-                if actual is not None and expected not in (None, 0):
-                    fill = max(0, min(100, round(actual / expected * 100)))
-                    if status == "SHORT_REVIEW":
-                        bar_class = "runtime short"
-                    elif status == "LONG_OR_DIFFERENT_CUT":
-                        bar_class = "runtime long"
-                        fill = 100
-                diff_class = "num diff short" if status == "SHORT_REVIEW" else "num"
-                edition = text(row.get("edition", ""))
-                version = text(row.get("version", ""))
-                measured_clock = clock(row.get("actual_minutes"))
-                expected_clock = clock(row.get("expected_minutes"))
-                runtime_label = (
-                    f"{measured_clock} of {expected_clock}"
-                    if measured_clock != "—" and expected_clock != "—"
-                    else ""
-                )
-                sub = " · ".join(
-                    part for part in (
-                        text(row.get("year", "")),
-                        edition,
-                        f"Version {version}" if version else "",
-                        runtime_label,
-                    ) if part
-                )
-                evidence = (
-                    "<details><summary>File</summary>"
-                    f"<p>{text(row.get('note', ''))}</p>"
-                    f'<pre>{text(files)}</pre>'
-                    "</details>"
-                )
-                row_identity = validations.identity(row)
-                checked = "checked" if row_identity in validated else ""
-                next_url = request.url.path
-                if request.url.query:
-                    next_url += "?" + request.url.query
-                if section == "gaps" and status in ("SHORT_REVIEW", "LONG_OR_DIFFERENT_CUT") and status != last_group:
-                    last_group = status
-                    heading = "Too short" if status == "SHORT_REVIEW" else "Too long"
-                    note = (
-                        "These measured files are short enough to re-check the rip."
-                        if status == "SHORT_REVIEW"
-                        else "Longer than the lookup. Often a different cut or the wrong expected runtime. These can still be marked good."
-                    )
-                    content += (
-                        '<tr class="group"><td colspan="6">'
-                        f"<h2>{heading}</h2><p>{note}</p></td></tr>"
-                    )
-                if difference == "—":
-                    difference_cell = (
-                        f'<td class="{diff_class}" data-label="Difference, minutes">—</td>'
-                    )
-                else:
-                    signed = (
-                        clock(actual - expected)
-                        if actual is not None and expected is not None
-                        else "—"
-                    )
-                    difference_cell = (
-                        f'<td class="{diff_class} duration" data-label="Difference, minutes">'
-                        f'<span class="clock">{signed}</span>'
-                        f"<small>{difference} minutes</small></td>"
-                    )
-                content += (
-                    "<tr>"
-                    f'<td class="title-cell"><strong>{text(row.get("title", ""))}</strong>'
-                    f'<span class="sub">{sub}</span>'
-                    f'<span class="{bar_class}" style="--fill:{fill}%"><i></i></span>'
-                    f"{evidence}</td>"
-                    f'<td>{result_mark(status, row.get("note", ""))}</td>'
-                    + duration_cell(row.get("actual_minutes"), "Measured")
-                    + duration_cell(row.get("expected_minutes"), "Expected")
-                    + difference_cell
-                    + '<td><form class="row-action" method="post" action="/validations">'
-                    f'<input type="hidden" name="token" value="{text(csrf_token)}">'
-                    f'<input type="hidden" name="identity" value="{text(row_identity)}">'
-                    f'<input type="hidden" name="next" value="{text(next_url)}">'
-                    '<input type="hidden" name="validated" value="0">'
-                    f'<label class="check"><input type="checkbox" name="validated" value="1" {checked} '
-                    'onchange="this.form.submit()" aria-label="Validated — good to go"> Good to go</label>'
-                    '<button class="quiet" type="submit">Save</button>'
-                    "</form></td></tr>"
-                )
-            content += "</tbody></table></div>"
-
-        def link(page_number, label):
-            params = {"q": query, "page": page_number}
-            if show_validated:
-                params["show_validated"] = "1"
-            return (
-                f'<a href="{text(request.url.path)}?{text(urlencode(params))}">'
-                f"{label}</a>"
-            )
-
-        content += f'<p class="pager"><span>{start + 1 if selected else 0}–{min(start + size, len(selected))} of {len(selected)}</span>'
-        if current_page > 1:
-            content += link(current_page - 1, "Previous")
-        if current_page < pages:
-            content += link(current_page + 1, "Next")
-        content += "</p>"
-        return render(content)
-
-    @app.get("/", response_class=HTMLResponse, dependencies=[Depends(require_login)])
+    @app.get("/", dependencies=signed_in)
     def gaps_page(request: Request):
         return view(request, "gaps")
 
-    @app.get(
-        "/inventory",
-        response_class=HTMLResponse,
-        dependencies=[Depends(require_login)],
-    )
+    @app.get("/inventory", dependencies=signed_in)
     def inventory_page(request: Request):
         return view(request, "inventory")
 
-    @app.get(
-        "/not-found",
-        response_class=HTMLResponse,
-        dependencies=[Depends(require_login)],
-    )
+    @app.get("/not-found", dependencies=signed_in)
     def not_found_page(request: Request):
         return view(request, "not-found")
 
-    @app.get(
-        "/errors",
-        response_class=HTMLResponse,
-        dependencies=[Depends(require_login)],
-    )
+    @app.get("/errors", dependencies=signed_in)
     def errors_page(request: Request):
         return view(request, "errors")
 
-    @app.get("/inventory.csv", dependencies=[Depends(require_login)])
-    def inventory_csv():
-        try:
-            _job, rows = load_inventory()
-            validated = validations.validated_ids()
-        except (sqlite3.Error, OSError):
-            raise HTTPException(status_code=500, detail="Results unavailable")
-        if not rows:
-            raise HTTPException(status_code=404, detail="No full scan")
+    @app.post("/validations", dependencies=signed_in)
+    def save_validation(fields=Depends(web.signed_form)):
+        _job, saved, _row = inventory.find(fields.get("identity"))
+        if saved is None:
+            raise HTTPException(status_code=404, detail="Not in the latest full scan")
+        good = fields.get("validated", "0") == "1"
+        if good:
+            validations.set_validated(saved, fields.get("note")[:500])
+        else:
+            validations.clear_validated(saved)
+        target = web.with_flag(web.safe_next(fields.raw("next")), f"validated={int(good)}")
+        return RedirectResponse(target, status_code=303)
+
+    @app.get("/inventory.csv", dependencies=signed_in)
+    def inventory_csv(request: Request):
+        _job, rows = exported(request)
         buffer = io.StringIO()
-        fields = [
-            "title",
-            "year",
-            "edition",
-            "version",
-            "status",
-            "actual_minutes",
-            "expected_minutes",
-            "short_by_minutes",
-            "validated",
-            "tmdb_id",
-            "files",
-            "note",
-        ]
-        writer = csv.DictWriter(buffer, fieldnames=fields, extrasaction="ignore")
+        writer = csv.DictWriter(buffer, fieldnames=FIELDS)
         writer.writeheader()
         for row in rows:
-            exported = dict(row)
-            exported["validated"] = (
-                "yes" if validations.identity(row) in validated else "no"
-            )
-            writer.writerow(exported)
-        return Response(
-            buffer.getvalue(),
-            media_type="text/csv",
-            headers={
-                "Content-Disposition": 'attachment; filename="ripaudit-inventory.csv"',
-                "Cache-Control": "no-store",
-            },
-        )
+            writer.writerow({key: safe_cell(item) for key, item in row.items()})
+        return attachment(buffer.getvalue(), "text/csv", "ripaudit-inventory.csv")
+
+    @app.get("/inventory.json", dependencies=signed_in)
+    def inventory_json(request: Request):
+        job, rows = exported(request)
+        body = json.dumps({"scanned_at": job["finished_at"], "results": rows}, indent=2)
+        return attachment(body, "application/json", "ripaudit-inventory.json")

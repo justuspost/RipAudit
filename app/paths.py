@@ -35,3 +35,10 @@ def schedule_file():
         "RIPAUDIT_SCHEDULE",
         str(config_file().parent / "scan-schedule.json"),
     )
+
+
+def preferences_file():
+    return env_path(
+        "RIPAUDIT_PREFERENCES",
+        str(config_file().parent / "preferences.json"),
+    )

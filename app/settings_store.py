@@ -1,10 +1,8 @@
 import json
-import os
-import tempfile
 import threading
-from pathlib import Path
 from urllib.parse import urlparse
 
+import files
 import paths
 
 lock = threading.RLock()
@@ -15,23 +13,31 @@ def validate(settings):
         raise ValueError("Configuration must be an object")
     url = settings.get("plex_url", "")
     if not isinstance(url, str):
-        raise ValueError("Invalid Plex URL")
+        raise ValueError("The Plex URL is not valid.")
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise ValueError("Plex URL must start with http:// or https://")
+        raise ValueError("The Plex URL must start with http:// or https://.")
     if parsed.username or parsed.password:
-        raise ValueError("Do not put credentials in the Plex URL")
-    for key in ("plex_token", "tmdb_token"):
+        raise ValueError("Do not put credentials in the Plex URL.")
+    names = {"plex_token": "Plex token", "tmdb_token": "TMDB token"}
+    for key in names:
         value = settings.get(key)
         if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"{key} is required")
+            raise ValueError(f"Enter the {names[key]}.")
         if any(char.isspace() for char in value):
-            raise ValueError("Tokens cannot contain whitespace")
+            raise ValueError("Tokens cannot contain spaces.")
     libraries = settings.get("library_ids", ["1"])
     if not isinstance(libraries, list) or not libraries:
         raise ValueError("Select at least one movie library")
     if any(not str(item).isdigit() for item in libraries):
         raise ValueError("Invalid library selection")
+
+
+def parse_libraries(value):
+    found = [item.strip() for item in value.split(",") if item.strip()]
+    if not found or any(not (item.isascii() and item.isdigit()) for item in found):
+        raise ValueError("Movie library IDs must be numbers, separated by commas.")
+    return list(dict.fromkeys(str(int(item)) for item in found))
 
 
 def ready():
@@ -51,23 +57,8 @@ def save(settings):
     settings["library_ids"] = list(
         dict.fromkeys(str(int(item)) for item in settings["library_ids"])
     )
-    destination = paths.config_file()
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    content = json.dumps(settings, indent=2) + "\n"
     with lock:
-        descriptor, name = tempfile.mkstemp(
-            prefix=".config-", suffix=".tmp", dir=destination.parent
-        )
-        temporary = Path(name)
-        try:
-            with os.fdopen(descriptor, "w") as handle:
-                handle.write(content)
-                handle.flush()
-                os.fsync(handle.fileno())
-            temporary.chmod(0o600)
-            os.replace(temporary, destination)
-        finally:
-            temporary.unlink(missing_ok=True)
+        files.write_json(paths.config_file(), settings, ".config-")
 
 
 def public_summary():

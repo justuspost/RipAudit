@@ -1,8 +1,10 @@
 name: CI
 
 on:
-  push:
   pull_request:
+  push:
+    branches-ignore: [main]
+  workflow_call:
 
 permissions:
   contents: read
@@ -15,5 +17,42 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.13"
-      - run: pip install -r requirements.txt httpx
-      - run: python -m unittest discover -s tests -v
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: ruff check . && ruff format --check .
+      - run: shellcheck docker/entrypoint.sh
+      - run: python -c "import xml.etree.ElementTree as e; [e.parse(f) for f in ('unraid/ripaudit.xml', 'ca_profile.xml')]"
+      - run: python -W ignore -m unittest discover -s tests
+      - run: pip-audit -r requirements.txt
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: ripaudit:test
+          build-args: |
+            VERSION=test
+            REVISION=${{ github.sha }}
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: New install
+        run: sudo python3 scripts/container_test.py ripaudit:test
+      - name: Update from the published release, then roll back
+        run: |
+          docker pull ghcr.io/justuspost/ripaudit:latest
+          sudo python3 scripts/container_test.py ripaudit:test ghcr.io/justuspost/ripaudit:latest
+      - name: Published port
+        run: |
+          docker run -d --name port -p 8787:8787 ripaudit:test
+          for _ in $(seq 30); do curl -fsS http://127.0.0.1:8787/health && exit 0; sleep 1; done
+          docker logs port; exit 1
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ripaudit:test
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"

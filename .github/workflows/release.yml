@@ -1,51 +1,95 @@
-name: Release image
+name: Release
 
+# Merging a new version number to main publishes it. A merge that leaves
+# app/version.py alone is tested but does not publish anything.
 on:
   push:
-    tags: ["v*.*.*"]
+    branches: [main]
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  publish:
+  version:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      publish: ${{ steps.read.outputs.publish }}
+      stable: ${{ steps.read.outputs.stable }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: "3.13"
-      - run: pip install -r requirements.txt httpx
-      - run: python -m unittest discover -s tests -v
+      - id: read
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c 'import sys; sys.path.insert(0, "app"); import version; print(version.VERSION)')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]
+          grep -q "^## $version$" CHANGELOG.md
+          stable=true; [[ "$version" == *-* ]] && stable=false
+          publish=true
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then publish=false; fi
+          printf 'version=%s\nstable=%s\npublish=%s\n' "$version" "$stable" "$publish" | tee -a "$GITHUB_OUTPUT"
+
+  check:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: [version, check]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    env:
+      IMAGE: ghcr.io/justuspost/ripaudit
+      VERSION: ${{ needs.version.outputs.version }}
+      STABLE: ${{ needs.version.outputs.stable }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
+          build-args: |
+            VERSION=${{ env.VERSION }}
+            REVISION=${{ github.sha }}
+          # Unraid compares a single image manifest when it checks for updates.
+          provenance: false
+          sbom: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Test the exact image that will be published
+        run: |
+          docker pull "$IMAGE:latest"
+          sudo python3 scripts/container_test.py "$IMAGE:$VERSION" "$IMAGE:latest"
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ghcr.io/justuspost/ripaudit
-          flavor: latest=false
-          tags: |
-            type=semver,pattern={{version}}
-            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            VERSION=${{ github.ref_name }}
-          provenance: false
-          sbom: false
-      - name: Create GitHub release
+      - name: Push
+        run: |
+          docker push "$IMAGE:$VERSION"
+          if [ "$STABLE" = true ]; then
+            docker tag "$IMAGE:$VERSION" "$IMAGE:latest"
+            docker push "$IMAGE:latest"
+          fi
+      - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" --title "RipAudit ${GITHUB_REF_NAME}" \
-            --notes "Image: ghcr.io/justuspost/ripaudit:${GITHUB_REF_NAME#v}. See CHANGELOG.md. The package may be private until its visibility is changed."
+          {
+            awk -v head="## $VERSION" '$0 == head {on = 1; next} /^## / {on = 0} on' CHANGELOG.md
+            echo
+            echo "Image: \`$IMAGE:$VERSION\`"
+            echo
+            echo "Source commit: $GITHUB_SHA"
+          } > notes.md
+          flags=(); [ "$STABLE" = true ] || flags+=(--prerelease)
+          gh release create "v$VERSION" "${flags[@]}" --target "$GITHUB_SHA" \
+            --title "RipAudit v$VERSION" --notes-file notes.md

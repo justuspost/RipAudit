@@ -1,0 +1,17 @@
+line-length = 100
+target-version = "py313"
+
+[lint]
+select = ["E", "F", "I", "B", "UP", "S", "C4", "SIM"]
+ignore = [
+  "B008",   # FastAPI reads Depends() from the default value
+  "E501",   # HTML templates
+  "S104",   # the container has to listen on every interface
+  "S310",   # URLs are checked for http or https when they are saved
+  "S603",   # ffprobe is called without a shell
+  "S607",
+]
+
+[lint.per-file-ignores]
+"tests/*" = ["S101", "S105", "S106", "E402", "SIM117"]
+"scripts/*" = ["S105", "S108", "S106", "S607"]
