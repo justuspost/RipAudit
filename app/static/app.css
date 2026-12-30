@@ -454,3 +454,4 @@ a.pill.versions { margin-top: 6px; text-decoration: none; background: #1b2530; c
 .verdict { margin: 4px 0 0; }
 .verdict.remove { color: var(--positive); }
 .verdict.check { color: var(--accent); }
+.movie .folder { display: inline-block; margin-top: 8px; text-decoration: underline; }

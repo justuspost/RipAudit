@@ -92,6 +92,7 @@ class Services:
         self.folder = folder
         self.movies = list(MOVIES)
         self.versions = {}
+        self.streams = {}  # file name: the streams Plex has stored for it
         self.plex_down = False
         self.tmdb_down = False
         self.rate_limits = 0
@@ -99,17 +100,20 @@ class Services:
         self.messages = []
         self.notify_code = 200
 
+    def media(self, number, name):
+        path = quoteattr(f"{self.folder}/{name}")
+        streams = self.streams.get(name, "")
+        return f'<Media id="{number}"><Part file={path} size="5000">{streams}</Part></Media>'
+
     def video(self, index, detail=False):
         title, year, tmdb, _expected, _actual, name = self.movies[index]
         extra = self.versions.get(title)
-        path = quoteattr(f"{self.folder}/{extra}")
-        second = f'<Media id="{index}b"><Part file={path}/></Media>' if extra else ""
+        second = self.media(f"{index}b", extra) if extra else ""
         guid = f'<Guid id="tmdb://{tmdb}"/>' if detail else ""
         return (
             f"<Video ratingKey={quoteattr(str(500 + index))} title={quoteattr(title)} "
             f'year="{year}" type="movie" addedAt="{1700000000 + index * 86400}">'
-            f'<Media id="{index}"><Part file={quoteattr(self.folder + "/" + name)}/></Media>'
-            f"{second}{guid}</Video>"
+            f"{self.media(index, name)}{second}{guid}</Video>"
         )
 
     def plex(self, path, query):

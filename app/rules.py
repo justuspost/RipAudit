@@ -28,6 +28,11 @@ def files_key(row):
     return " | ".join(map(str, value)) if isinstance(value, list) else str(value)
 
 
+def length_words(minutes):
+    whole = round(minutes)
+    return f"{whole // 60}:{whole % 60:02d} ({whole} {'minute' if whole == 1 else 'minutes'})"
+
+
 def limits(expected, thresholds, source):
     """The smaller of the minute and percent limits applies.
 
@@ -99,10 +104,16 @@ def apply(saved, thresholds, known):
     short, long = limits(expected, thresholds, source)
     if gap > short:
         status = "SHORT_REVIEW"
-        row["reason"] = f"{gap:.1f} minutes short. The limit for this title is {short:.1f}."
+        row["reason"] = (
+            f"{gap:.1f} minutes short of the expected {length_words(expected)}. "
+            f"The limit for this title is {short:.1f}."
+        )
     elif -gap > long:
         status = "LONG_OR_DIFFERENT_CUT"
-        row["reason"] = f"{-gap:.1f} minutes long. The limit for this title is {long:.1f}."
+        row["reason"] = (
+            f"{-gap:.1f} minutes over the expected {length_words(expected)}. "
+            f"The limit for this title is {long:.1f}."
+        )
     elif warned:
         status = "PROBE_WARNING_REVIEW"
     else:

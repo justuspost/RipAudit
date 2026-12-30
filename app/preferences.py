@@ -20,6 +20,7 @@ DEFAULTS = {
     "minimum_age_minutes": 60,
     "check_unindexed": True,
     "ignore": ["*.part", "*.partial", "*.tmp", "*/.*", "*/@eaDir/*", "*/#recycle/*"],
+    "server": {"url": "", "folder": ""},
     "notify": {
         "kind": "none",
         "url": "",
@@ -89,6 +90,12 @@ def validate(data):
         seen.add(key)
     if not all(isinstance(item, str) for item in data["ignore"]):
         raise ValueError("Ignore patterns must be text.")
+    server = data["server"]
+    if server["url"]:
+        check_url(server["url"])
+    parts = server["folder"].split("/")
+    if server["folder"] and (parts[:2] != ["", "mnt"] or ".." in parts):
+        raise ValueError("The media folder on Unraid must start with /mnt/, without '..'.")
     notify = data["notify"]
     if notify["kind"] not in ("none", "ntfy", "webhook"):
         raise ValueError("Choose Off, ntfy, or Webhook.")

@@ -172,7 +172,7 @@ def read_probe(output, messages=""):
     }
 
 
-def probe(filename):
+def probe(filename, need_quality=True):
     """Measure one file, reusing the saved measurement while it is unchanged."""
     path = Path(filename)
     try:
@@ -190,9 +190,10 @@ def probe(filename):
         saved = db.execute(
             "SELECT payload FROM probe_cache WHERE path=? AND fingerprint=?", (key, mark)
         ).fetchone()
-    # Releases up to 0.4.0 did not save the quality, so those are read once more.
+    # Releases up to 0.4.0 did not save the quality. Those files are read once more only
+    # when Plex does not give it.
     reused = json.loads(saved["payload"]) if saved else {}
-    if "quality" in reused:
+    if "quality" in reused or (reused and not need_quality):
         return {**reused, "bytes": before.st_size, "mark": mark, "reused": True}
     try:
         result = subprocess.run(
