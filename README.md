@@ -23,7 +23,9 @@ docker run -d \
   ghcr.io/justuspost/ripaudit:latest
 ```
 
-Open port 8787. The first page asks for a setup token, which is in `config/setup-token`. You also need your Plex URL and token, the ID of each movie library, and a free TMDB API Read Access Token.
+Open port 8787. The first page asks for your Plex URL and token, the ID of each movie library, and a free TMDB API Read Access Token.
+
+There is no password. Anyone on your network can open RipAudit, so do not forward its port to the internet.
 
 If Plex shows a different path for the same file, add a path mapping under Settings > Files.
 
@@ -31,7 +33,7 @@ If Plex shows a different path for the same file, add a path mapping under Setti
 
 `latest` is always the newest release. On Unraid, use **Check for Updates** and **Apply Update**, the same as any other container. With Docker, pull the image and create the container again with the same folders.
 
-Settings, results, checks and sign-ins are in `/config` and `/state`, so they are kept. Before a release changes the database, RipAudit saves a copy beside it, named `ripaudit.sqlite3.before-v1-<time>.bak`. A scan that an update interrupts starts again by itself.
+Settings, results and checks are in `/config` and `/state`, so they are kept. Before a release changes the database, RipAudit saves a copy beside it, named `ripaudit.sqlite3.before-v1-<time>.bak`. A scan that an update interrupts starts again by itself.
 
 To go back, set the image to an earlier version, such as `ghcr.io/justuspost/ripaudit:0.2.3`.
 
@@ -44,7 +46,7 @@ To go back, set the image to an earlier version, such as `ghcr.io/justuspost/rip
 | Not found | No runtime on TMDB, or a movie file Plex has not added. No file is missing. |
 | Errors | Files that could not be read, files still settling, and failed lookups. |
 | Scans | Start a scan, set the timer, and see earlier scans. |
-| Settings | Connections, runtime limits, path mappings, notifications and password. |
+| Settings | Connections, runtime limits, path mappings and notifications. |
 
 Select a title for its details. There you can add a note to a check, enter the runtime from the disc case, correct a wrong TMDB match, or measure the file again.
 
@@ -68,7 +70,6 @@ If the media folder is empty, or most files are missing, the scan fails and the 
 | `PUID`, `PGID` | `99`, `100` | The user and group that run RipAudit. They must be able to read your media. |
 | `TZ` | `America/Chicago` | Time zone for the pages and the daily summary. |
 | `RIPAUDIT_PORT` | `8787` | Port inside the container. |
-| `RIPAUDIT_SECURE_COOKIE` | off | Set to `1` if you only open RipAudit over HTTPS. |
 | `RIPAUDIT_ACCESS_LOG` | off | Set to `1` to log each request. |
 
 ## Back up

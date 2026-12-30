@@ -7,6 +7,7 @@ from urllib.parse import urlencode
 
 import inventory
 import preferences
+import settings_store
 import validations
 import web
 from fastapi import Depends, HTTPException, Request
@@ -269,6 +270,8 @@ def table(rows, section, filters, target, limits):
 
 
 def view(request, section):
+    if not settings_store.ready():
+        return RedirectResponse("/settings?done=setup", status_code=303)
     job, rows = inventory.load()
     if job is None:
         return web.page(
@@ -382,25 +385,23 @@ def attachment(body, media_type, name):
 
 
 def install(app):
-    signed_in = [Depends(web.require_login)]
-
-    @app.get("/", dependencies=signed_in)
+    @app.get("/")
     def gaps_page(request: Request):
         return view(request, "gaps")
 
-    @app.get("/inventory", dependencies=signed_in)
+    @app.get("/inventory")
     def inventory_page(request: Request):
         return view(request, "inventory")
 
-    @app.get("/not-found", dependencies=signed_in)
+    @app.get("/not-found")
     def not_found_page(request: Request):
         return view(request, "not-found")
 
-    @app.get("/errors", dependencies=signed_in)
+    @app.get("/errors")
     def errors_page(request: Request):
         return view(request, "errors")
 
-    @app.post("/validations", dependencies=signed_in)
+    @app.post("/validations")
     def save_validation(fields=Depends(web.signed_form)):
         _job, saved, _row = inventory.find(fields.get("identity"))
         if saved is None:
@@ -413,7 +414,7 @@ def install(app):
         target = web.with_flag(web.safe_next(fields.raw("next")), f"validated={int(good)}")
         return RedirectResponse(target, status_code=303)
 
-    @app.get("/inventory.csv", dependencies=signed_in)
+    @app.get("/inventory.csv")
     def inventory_csv(request: Request):
         _job, rows = exported(request)
         buffer = io.StringIO()
@@ -423,7 +424,7 @@ def install(app):
             writer.writerow({key: safe_cell(item) for key, item in row.items()})
         return attachment(buffer.getvalue(), "text/csv", "ripaudit-inventory.csv")
 
-    @app.get("/inventory.json", dependencies=signed_in)
+    @app.get("/inventory.json")
     def inventory_json(request: Request):
         job, rows = exported(request)
         body = json.dumps({"scanned_at": job["finished_at"], "results": rows}, indent=2)

@@ -14,10 +14,6 @@ def auth_file():
     return env_path("RIPAUDIT_AUTH", "/config/web-auth.json")
 
 
-def setup_token_file():
-    return env_path("RIPAUDIT_SETUP_TOKEN", "/config/setup-token")
-
-
 def state_file():
     return env_path("RIPAUDIT_STATE", "/state/ripaudit.sqlite3")
 

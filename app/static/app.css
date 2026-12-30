@@ -376,8 +376,6 @@ textarea { resize: vertical; font-size: 13px; }
 .settings .setting:first-of-type { border-top: 0; padding-top: 12px; }
 main > .meta { margin-bottom: 8px; }
 .setup form { margin-top: 18px; }
-.sign-out { margin: auto 8px 0; }
-.sign-out + footer { margin-top: 0; }
 img.tmdb { display: block; height: 14px; width: auto; }
 code { font-size: 13px; }
 .hint { margin: -8px 0 16px; color: var(--faint); font-size: 12px; font-weight: 400; }

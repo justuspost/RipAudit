@@ -12,7 +12,6 @@ Set **Repository** to `ghcr.io/justuspost/ripaudit:latest`. If it already is, no
 
 After updating from 0.2.x:
 
-- Sign in once on the new sign-in page with your existing password. Later updates keep you signed in.
 - RipAudit no longer runs as root. It runs as `nobody:users` (99:100) and takes over its own appdata files. If your movies are not readable by that user, they appear under Errors as unreadable. In that case, add the variables `PUID` and `PGID` with a user that can read them.
 - The limits are stricter, so expect more files under Gaps. Change them under Settings > Runtime limits.
 
@@ -28,13 +27,7 @@ After updating from 0.2.x:
 2. On the Docker tab, select **Add Container** and choose **RipAudit** as the template.
 3. Set **Media** to the share that holds your movies. Keep it read-only.
 4. Select **Apply**, then open the WebUI.
-5. Get the setup token:
-
-   ```bash
-   cat /mnt/user/appdata/ripaudit/config/setup-token
-   ```
-
-6. Enter the token, a password, and your Plex and TMDB details. Use the test buttons, then start a scan from Scans.
+5. Enter your Plex and TMDB details. Use the test buttons, then start a scan from Scans.
 
 ## Paths
 

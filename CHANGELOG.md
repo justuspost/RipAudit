@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- Removed the password, the sign-in page and the setup token. RipAudit opens directly, so keep it on your own network.
+- Changing the Plex URL now needs the Plex token again, so a stored token cannot be sent to another server.
+- An existing password file is ignored. It is left in place, so going back to 0.3.0 asks for that password again.
+
 ## 0.3.0
 
 Update from 0.2.x without changing the container. Sign in once on the new sign-in page with your existing password. Results and good to go checks are kept.

@@ -13,7 +13,7 @@
 &#xD;
 It contacts your Plex server, the TMDB API, and an ntfy server or webhook if you set one. This product uses the TMDB API but is not endorsed or certified by TMDB.&#xD;
 &#xD;
-First run: open the WebUI and enter the setup token from appdata/ripaudit/config/setup-token.</Overview>
+First run: open the WebUI and enter your Plex and TMDB details. There is no password, so keep RipAudit on your own network.</Overview>
   <Category>Tools:Utilities MediaApp:Video</Category>
   <WebUI>http://[IP]:[PORT:8787]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/justuspost/RipAudit/main/unraid/ripaudit.xml</TemplateURL>
@@ -23,7 +23,7 @@ First run: open the WebUI and enter the setup token from appdata/ripaudit/config
   <PostArgs/>
   <Requires>Plex Media Server and a TMDB API Read Access Token. Mount media read-only. </Requires>
   <Config Name="WebUI Port" Target="8787" Default="8787" Mode="tcp" Description="Host port for the RipAudit web interface. The application listens on 8787 inside the container." Type="Port" Display="always" Required="true" Mask="false">8787</Config>
-  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/ripaudit/config" Mode="rw" Description="Plex and TMDB settings, password hash, and first-run setup token." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/ripaudit/config</Config>
+  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/ripaudit/config" Mode="rw" Description="Plex and TMDB settings, limits and timer." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/ripaudit/config</Config>
   <Config Name="State" Target="/state" Default="/mnt/user/appdata/ripaudit/state" Mode="rw" Description="Scan database and manual validation checks. Back this folder up." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/ripaudit/state</Config>
   <Config Name="Reports" Target="/reports" Default="/mnt/user/appdata/ripaudit/reports" Mode="ro" Description="Existing CSV reports. RipAudit reads this folder; it does not need write access." Type="Path" Display="always" Required="false" Mask="false">/mnt/user/appdata/ripaudit/reports</Config>
   <Config Name="Media" Target="/data" Default="/mnt/user/media" Mode="ro" Description="Movie files, mounted read-only. If Plex shows a different path for the same file, add a path mapping in Settings." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/media</Config>

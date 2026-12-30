@@ -16,7 +16,6 @@ MEDIA = BASE / "media"
 for name, value in {
     "RIPAUDIT_CONFIG": BASE / "config" / "config.json",
     "RIPAUDIT_AUTH": BASE / "config" / "web-auth.json",
-    "RIPAUDIT_SETUP_TOKEN": BASE / "config" / "setup-token",
     "RIPAUDIT_STATE": BASE / "state" / "ripaudit.sqlite3",
     "RIPAUDIT_REPORTS": BASE / "reports",
     "RIPAUDIT_MEDIA": MEDIA,
@@ -24,17 +23,15 @@ for name, value in {
 }.items():
     os.environ[name] = str(value)
 
-import auth_store
 import connections
 import job_store
 import main
 import mock_services
 import settings_store
+import web
 import worker
 from fastapi.testclient import TestClient
 
-PASSWORD = "correct-horse-battery"
-auth_store.ITERATIONS = 1000
 connections.time = type("Clock", (), {"sleep": staticmethod(lambda _seconds: None)})
 
 
@@ -42,7 +39,6 @@ def fresh_folders():
     for folder in ("config", "state", "reports", "media"):
         shutil.rmtree(BASE / folder, ignore_errors=True)
         (BASE / folder).mkdir(parents=True)
-    auth_store.failures.clear()
 
 
 class AppCase(unittest.TestCase):
@@ -81,16 +77,12 @@ class AppCase(unittest.TestCase):
             }
         )
 
-    def sign_in(self):
-        auth_store.save_password(PASSWORD)
+    def open(self):
         self.client = TestClient(main.app, follow_redirects=False)
-        reply = self.client.post("/login", data={"username": "admin", "password": PASSWORD})
-        self.assertEqual(reply.status_code, 303)
         return self.client
 
     def post(self, path, **fields):
-        token = auth_store.form_token(self.client.cookies["ripaudit_session"])
-        return self.client.post(path, data={"token": token, **fields})
+        return self.client.post(path, data={"token": web.form_token(), **fields})
 
     def scan(self):
         job_id = worker.start_job()
