@@ -1,14 +1,17 @@
 import support  # noqa: I001
-import copy
 import json
 import os
 import unittest
+from unittest import mock
+from xml.etree import ElementTree
 
 import engine
 import inventory
 import job_store
+import locate
 import mock_services
 import quality
+import worker
 
 UHD = {
     "width": 3840,
@@ -42,6 +45,7 @@ def version(facts, path, **changes):
         "status": "NO_RUNTIME_ISSUE",
         "validated": False,
         "actual_minutes": 100.0,
+        "expected_minutes": 122.0,
         "audio": ["eng"],
         "subtitles": ["eng"],
         "quality": facts,
@@ -113,7 +117,10 @@ class QualityTests(unittest.TestCase):
 
     def test_removal_is_not_suggested_when_something_may_be_lost(self):
         for changes, words in (
-            ({"status": "SHORT_REVIEW"}, "may be an incomplete rip"),
+            (
+                {"status": "SHORT_REVIEW"},
+                "runs 1:40 (100 minutes) and is expected to run 2:02 (122 minutes)",
+            ),
             ({"status": "PROBE_WARNING_REVIEW"}, "had a problem"),
             ({"edition": "Extended"}, "different editions"),
             ({"title": "Other"}, "different titles"),
@@ -157,6 +164,78 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(groups, [["/a", "/b", "/f"]])
 
 
+# Streams as Plex reports them
+PLEX_UHD = (
+    '<Stream streamType="1" codec="hevc" bitrate="67608" DOVIPresent="1" colorTrc="smpte2084" '
+    'height="2160" width="3840"/><Stream streamType="2" codec="truehd" channels="8" '
+    'bitrate="4978" title="TrueHD Atmos 7.1" displayTitle="English (TRUEHD 7.1)"/>'
+    '<Stream streamType="2" codec="ac3" channels="6"/>'
+)
+PLEX_HD = (
+    '<Stream streamType="1" codec="h264" bitrate="30000" colorTrc="bt709" height="1080" '
+    'width="1920"/><Stream streamType="2" codec="dca" profile="ma" channels="6"/>'
+)
+
+
+class PlexQualityTests(unittest.TestCase):
+    def media(self, streams, attributes=""):
+        return ElementTree.fromstring(  # noqa: S314
+            f'<Media bitrate="68248" {attributes}><Part>{streams}</Part></Media>'
+        )
+
+    def test_reading_plex(self):
+        best = quality.from_plex(self.media(PLEX_UHD))
+        self.assertEqual(quality.describe(best), "2160p Dolby Vision HEVC")
+        self.assertEqual((best["video_rate"], best["total_rate"]), (67_608_000, 68_248_000))
+        self.assertEqual(best["audio"], {"rank": [1, 8, 1], "label": "TrueHD Atmos 7.1"})
+        other = quality.from_plex(self.media(PLEX_HD))
+        self.assertEqual(quality.describe(other), "1080p H.264")
+        self.assertEqual(other["audio"], {"rank": [1, 6, 0], "label": "DTS-HD MA 5.1"})
+
+    def test_plex_without_streams_or_analysis(self):
+        brief = quality.from_plex(self.media("", 'width="1280" height="534" videoCodec="h264"'))
+        self.assertEqual((quality.describe(brief), brief["video_rate"]), ("720p H.264", 0))
+        self.assertIsNone(quality.from_plex(self.media("")))
+
+    def test_the_file_fills_what_plex_leaves_out(self):
+        plex = {**UHD, "hdr": "", "video_rate": 0, "audio": {"rank": [1, 8, 0], "label": "TrueHD"}}
+        self.assertEqual(quality.combine(plex, UHD), UHD)
+        self.assertEqual(quality.combine(None, HD), HD)
+        self.assertEqual(quality.combine(HD, None), HD)
+
+
+class LocateTests(unittest.TestCase):
+    def detect(self, *lines, system="Unraid"):
+        mounts = support.BASE / "mountinfo"
+        mounts.write_text("\n".join(lines))
+        with (
+            mock.patch.object(locate, "MOUNTS", mounts),
+            mock.patch.dict(os.environ, {"HOST_OS": system}),
+        ):
+            return locate.detected_folder()
+
+    def test_the_folder_is_read_from_an_unraid_share(self):
+        other = "80 79 0:40 / /config rw - fuse.shfs shfs rw"
+        share = f"81 79 0:41 /my\\040media {support.MEDIA} ro,relatime master:9 - fuse.shfs shfs rw"
+        disk = f"81 79 0:41 /media {support.MEDIA} ro - xfs /dev/md1p1 rw"
+        self.assertEqual(self.detect(other, share), "/mnt/user/my media")
+        self.assertEqual(self.detect(other, disk), "")
+        self.assertEqual(self.detect(other), "")
+        self.assertEqual(self.detect(share, system=""), "")
+
+    def test_links(self):
+        def link(name):
+            return locate.folder_link(name, "http://192.168.1.2", "/mnt/user/media")
+
+        start = "http://192.168.1.2/Shares/Browse?dir=/mnt/user/media/"
+        self.assertEqual(
+            link(f"{support.MEDIA}/movies/Fast & Slow #1 (2001)/a.mkv"),
+            start + "movies/Fast%20%26%20Slow%20%231%20%282001%29",
+        )
+        self.assertEqual(link("/elsewhere/a.mkv"), "")
+        self.assertEqual(link(f"{support.MEDIA}/../a.mkv"), "")
+
+
 class DuplicatePageTests(support.AppCase):
     media = True
 
@@ -192,6 +271,37 @@ class DuplicatePageTests(support.AppCase):
         self.assertEqual(exported[0]["quality"], "2160p HDR10 MPEG-4")
         self.assertGreater(exported[0]["bytes"], 0)
 
+    def test_a_short_version_shows_the_expected_length(self):
+        self.add_better(minutes=40)
+        self.scan()
+        text = self.client.get("/duplicates").text
+        self.assertIn("Too short", text)
+        self.assertIn(">Expected&nbsp;1:36 (96&nbsp;minutes)</span>", text)
+        self.assertIn("minutes short of the expected 1:36 (96 minutes).", text)
+        self.assertIn("minutes short of the expected", self.client.get("/").text)
+
+    def test_folder_links(self):
+        self.add_better()
+        self.scan()
+        self.assertNotIn("Open folder", self.client.get("/duplicates").text)
+        with mock.patch.dict(os.environ, {"HOST_OS": "Unraid"}):
+            self.assertIn("media folder on Unraid", self.client.get("/duplicates").text)
+        fields = {"minimum_age_minutes": "60", "server_folder": "/mnt/user/my media/"}
+        self.assertEqual(self.post("/settings/files", **fields).status_code, 303)
+        link = 'href="http://testserver/Shares/Browse?dir=/mnt/user/my%20media/movies"'
+        self.assertEqual(self.client.get("/duplicates").text.count(link), 2)
+        fields["server_url"] = "https://tower.local/"
+        self.assertEqual(self.post("/settings/files", **fields).status_code, 303)
+        self.assertIn(
+            'href="https://tower.local/Shares/Browse?dir=', self.client.get("/duplicates").text
+        )
+        for bad in (
+            {"server_folder": "/etc"},
+            {"server_folder": "/mnt/../etc"},
+            {"server_url": "x"},
+        ):
+            self.assertEqual(self.post("/settings/files", **{**fields, **bad}).status_code, 422)
+
     def test_keep_all_versions(self):
         self.add_better()
         self.scan()
@@ -203,18 +313,48 @@ class DuplicatePageTests(support.AppCase):
         self.assertIn("Northbound (2019)", self.client.get("/duplicates").text)
         self.assertEqual(self.post("/duplicates/keep", signature="x", keep="1").status_code, 404)
 
-    def test_measurements_from_older_releases_are_read_once_more(self):
-        self.add_better()
-        self.scan()
+    def forget_quality(self):
         with job_store.connect() as db:
             for table, key in (("probe_cache", "path"), ("results", "id")):
                 for row in db.execute(f"SELECT {key}, payload FROM {table}").fetchall():  # noqa: S608
-                    saved = copy.copy(json.loads(row["payload"]))
+                    saved = json.loads(row["payload"])
                     saved.pop("quality", None)
                     db.execute(
                         f"UPDATE {table} SET payload=? WHERE {key}=?",  # noqa: S608
                         (json.dumps(saved), row[key]),
                     )
+
+    def test_saved_duplicates_are_filled_from_plex_without_a_scan(self):
+        self.add_better()
+        self.scan()
+        self.forget_quality()
+        self.services.streams = {
+            mock_services.BETTER[1]: PLEX_UHD,
+            "Northbound (2019).mkv": PLEX_HD,
+        }
+        self.services.plex_down = True
+        self.assertFalse(worker.fill_quality())
+        self.services.plex_down = False
+        with mock.patch.object(engine, "probe") as probe:
+            self.assertTrue(worker.fill_quality())
+            probe.assert_not_called()
+        text = self.client.get("/duplicates").text
+        for words in ("2160p Dolby Vision HEVC", "TrueHD Atmos 7.1", "67.6 Mbps", "1080p H.264"):
+            self.assertIn(words, text)
+        calls = len(self.services.calls)
+        self.assertTrue(worker.fill_quality())
+        self.assertEqual(len(self.services.calls), calls)
+        # A scan reuses the old measurement, because Plex gives the quality.
+        name = str(support.MEDIA / "movies" / mock_services.BETTER[1])
+        self.assertTrue(engine.probe(name, need_quality=False)["reused"])
+        self.scan()
+        self.assertTrue(engine.probe(name, need_quality=False)["reused"])
+        self.assertIn("2160p Dolby Vision HEVC", self.client.get("/duplicates").text)
+
+    def test_measurements_from_older_releases_are_read_once_more(self):
+        self.add_better()
+        self.scan()
+        self.forget_quality()
         text = self.client.get("/duplicates").text
         self.assertIn("Run a full scan", text)
         self.assertFalse(

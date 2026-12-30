@@ -7,6 +7,7 @@ from collections import Counter
 import connections
 import inventory
 import job_store
+import locate
 import notify
 import paths
 import preferences
@@ -115,6 +116,8 @@ def file_fields(prefs):
         "Also list movie files that Plex has not added",
         prefs["check_unindexed"],
     )
+    server = prefs["server"]
+    found = locate.detected_folder()
     return f"""<label>Path mappings, one per line
           <textarea name="path_mappings" rows="3" spellcheck="false"
             placeholder="/movies =&gt; /data/movies">{text(mappings)}</textarea></label>
@@ -125,6 +128,17 @@ def file_fields(prefs):
         <label>Names to ignore, one per line
           <textarea name="ignore" rows="4"
             spellcheck="false">{text(chr(10).join(prefs["ignore"]))}</textarea></label>
+        <label>Media folder on Unraid, for the Open folder links
+          <input name="server_folder" value="{text(server["folder"])}" spellcheck="false"
+            placeholder="{text(found or "/mnt/user/media")}"></label>
+        <label>Unraid address, if it is not http:// and the address of this page
+          <input name="server_url" type="url" value="{text(server["url"])}"
+            placeholder="http://tower.local"></label>
+        <p class="status-line">{
+        f"Found automatically: {text(found)}. Leave the folder blank to use it."
+        if found
+        else "The media folder was not found automatically."
+    }</p>
         <button class="primary" type="submit">Save file settings</button>"""
 
 
@@ -388,6 +402,10 @@ def install(app):
             prefs["check_unindexed"] = fields.get("check_unindexed") == "1"
             names = map(str.strip, fields.get("ignore").splitlines())
             prefs["ignore"] = [name for name in names if name]
+            prefs["server"] = {
+                "url": fields.get("server_url"),
+                "folder": fields.get("server_folder"),
+            }
             preferences.save(prefs)
         except (ValueError, OSError) as error:
             return refused("files", error)

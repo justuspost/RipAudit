@@ -172,16 +172,20 @@ def tick(start, now=None):
 
 def attempt(job, *arguments):
     try:
-        job(*arguments)
+        return job(*arguments)
     except Exception:
         log.exception("Background work failed")
+        return None
 
 
 def loop():
     import worker
 
     attempt(resume, worker.start_job)
+    filled = False
     while not stop.is_set():
+        if not filled:
+            filled = attempt(worker.fill_quality) is not False
         attempt(tick, worker.start_job)
         attempt(notify.tick)
         if stop.wait(60):

@@ -68,9 +68,13 @@ If the media folder is empty, or most files are missing, the scan fails and the 
 
 Versions of a movie are matched by TMDB ID, so copies in different Plex libraries are found too. They are ranked by resolution, then HDR, then compression, then Dolby Vision, then the best audio track.
 
-The page says to check first when the best version may be incomplete, runs a different length, is a different edition or 3D, is much more compressed, or lacks an audio or subtitle language the other one has. RipAudit reads what the file reports, so it cannot detect an upscaled picture.
+The page says to check first when the best version may be incomplete, runs a different length, is a different edition or 3D, is much more compressed, or lacks an audio or subtitle language the other one has. The details come from Plex, and from the file itself when Plex does not have them. Neither can reveal an upscaled picture.
 
-RipAudit never deletes anything. Remove the file in Plex or on the server, then scan again. Select **Keep all versions** to hide a movie you want in more than one version.
+RipAudit never deletes anything. On Unraid, select **Open folder** beside a version to open its folder in the Unraid file manager, and delete the file there. Anywhere else, remove it in Plex or on the server. Then scan again.
+
+The links use the address you opened RipAudit with. If they do not open the right place, set the media folder and the Unraid address under Settings > Files.
+
+Select **Keep all versions** to hide a movie you want in more than one version.
 
 ## Settings from the container
 

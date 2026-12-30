@@ -1,7 +1,8 @@
 """Compare the versions of one movie and say which is the best quality.
 
-The judgement uses only what FFprobe reports. It cannot see an upscaled picture or a
-poor transfer, so every answer comes with its reason.
+The judgement uses what Plex has stored about each file, and FFprobe for anything Plex does
+not say. Neither can see an upscaled picture or a poor transfer, so every answer comes with
+its reason.
 """
 
 import hashlib
@@ -57,7 +58,7 @@ def audio_facts(stream):
     channels = whole(stream.get("channels"))
     lossless = codec in LOSSLESS or codec.startswith("pcm_") or "DTS-HD MA" in profile
     if codec == "dts":
-        name = profile if profile.startswith("DTS") else "DTS"
+        name = profile.removesuffix(" Atmos") if profile.startswith("DTS") else "DTS"
     elif codec.startswith("pcm_"):
         name = "PCM"
     else:
@@ -88,6 +89,56 @@ def read(streams, video, container):
         "total_rate": whole(container.get("bit_rate")),
         "audio": max(tracks, key=lambda item: item["rank"], default={"rank": [0], "label": ""}),
     }
+
+
+def from_plex(media):
+    """The same facts from one Media element, or None if Plex has not analysed the file."""
+    streams = media.findall("Part/Stream")
+    video = next((item for item in streams if item.get("streamType") == "1"), media)
+    width = whole(video.get("width")) or whole(media.get("width"))
+    height = whole(video.get("height")) or whole(media.get("height"))
+    if not width or not height:
+        return None
+    hdr = {"smpte2084": "HDR10", "arib-std-b67": "HLG"}.get(video.get("colorTrc"), "")
+    if video.get("DOVIPresent") == "1":
+        hdr = "Dolby Vision"
+    tracks = []
+    for item in streams:
+        if item.get("streamType") != "2":
+            continue
+        codec, profile = item.get("codec") or "", (item.get("profile") or "").lower()
+        if codec == "dca":
+            codec = "dts"
+            profile = {"ma": "DTS-HD MA", "hra": "DTS-HD HRA", "es": "DTS-ES"}.get(profile, "DTS")
+        # Plex has no Atmos field. It appears in the profile or the track's name, if at all.
+        names = (item.get("profile"), item.get("title"), item.get("extendedDisplayTitle"))
+        if any("atmos" in str(name).lower() for name in names):
+            profile += " Atmos"
+        if codec == "pcm":
+            codec = "pcm_"
+        tracks.append(
+            audio_facts({"codec_name": codec, "profile": profile, "channels": item.get("channels")})
+        )
+    return {
+        "width": width,
+        "height": height,
+        "codec": video.get("codec") or media.get("videoCodec") or "",
+        "hdr": hdr,
+        "video_rate": whole(video.get("bitrate")) * 1000 if video is not media else 0,
+        "total_rate": whole(media.get("bitrate")) * 1000,
+        "audio": max(tracks, key=lambda item: item["rank"], default={"rank": [0], "label": ""}),
+    }
+
+
+def combine(plex, probed):
+    """Plex's facts, with FFprobe's where Plex has none or knows less."""
+    if not plex or not probed:
+        return plex or probed
+    result = {key: plex[key] or probed[key] for key in plex}
+    order = ("", "HLG", "HDR10", "Dolby Vision")
+    result["hdr"] = max(plex["hdr"], probed["hdr"], key=order.index)
+    result["audio"] = max(plex["audio"], probed["audio"], key=lambda item: item["rank"])
+    return result
 
 
 def describe(facts):
@@ -176,7 +227,7 @@ def judge(rows):
         result["cautions"].append(
             "One version could not be read. Open it for the reason."
             if any(row["status"] in ("FILE_CHECK_ERROR", "PENDING", "NO_MEDIA") for row in rows)
-            else "Run a full scan so RipAudit can read the quality of every version."
+            else "Plex has not given the quality of every version. Run a full scan to read the files."
         )
         return result
     best = rows[0]
@@ -200,7 +251,9 @@ def judge(rows):
     cautions = result["cautions"]
     if best["status"] == "SHORT_REVIEW" and not best["validated"]:
         cautions.append(
-            "The highest quality version is too short and may be an incomplete rip. "
+            f"The highest quality version is too short. It runs "
+            f"{rules.length_words(best['actual_minutes'])} and is expected to run "
+            f"{rules.length_words(best['expected_minutes'])}, so it may be an incomplete rip. "
             "Keep the other version until you have checked it."
         )
     elif best["status"] in ("PROBE_WARNING_REVIEW", "FILE_CHECK_ERROR") and not best["validated"]:

@@ -1,12 +1,13 @@
 import audit_views
 import inventory
 import job_store
+import locate
 import preferences
 import quality
 import web
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
-from labels import result_mark
+from labels import GAPS, result_mark
 from web import text
 
 HEADINGS = {
@@ -44,7 +45,28 @@ def movies(rows):
     return found
 
 
-def version_row(item, row, limits):
+def folder_links(row, server):
+    """One link for each folder that holds a part of this version."""
+    files = quality.rules.files_key(row).split(" | ")
+    links = dict.fromkeys(filter(None, (locate.folder_link(name, *server) for name in files)))
+    return "".join(
+        f'<a class="folder" href="{text(link)}" target="_blank" rel="noreferrer noopener">'
+        "Open folder</a>"
+        for link in links
+    )
+
+
+def result_cell(row, limits):
+    expected = row.get("expected_minutes")
+    detail = ""
+    if row["status"] in GAPS and expected:
+        clock, minutes = quality.rules.length_words(expected).split(" ", 1)
+        minutes = minutes.replace(" ", "&nbsp;")
+        detail = f'<span class="sub">Expected&nbsp;{clock} {minutes}</span>'
+    return f"<td>{result_mark(row, limits)}{detail}</td></tr>"
+
+
+def version_row(item, row, limits, server):
     facts = row.get("quality") or {}
     lower = next((reason for other, reason in item["lower"] if other is row), "")
     if row is item["best"]:
@@ -60,17 +82,17 @@ def version_row(item, row, limits):
     path = quality.rules.files_key(row).replace(" | ", "\n")
     return (
         f'<tr><td class="title-cell"><a href="/item/{row["identity"]}"><strong>{text(label)}'
-        f'</strong></a><span class="sub">{text(names)}</span><pre>{text(path)}</pre></td>'
+        f'</strong></a><span class="sub">{text(names)}</span><pre>{text(path)}</pre>{folder_links(row, server)}</td>'
         f"<td>{mark}</td>"
         f'<td data-label="Audio">{text((facts.get("audio") or {}).get("label") or "—")}</td>'
         f'<td class="num" data-label="Bitrate">{rate_words(facts)}</td>'
         f'<td class="num" data-label="File size">{size_words(row.get("bytes"))}</td>'
         + audit_views.duration_cell(row.get("actual_minutes"), "Measured")
-        + f"<td>{result_mark(row, limits)}</td></tr>"
+        + result_cell(row, limits)
     )
 
 
-def movie_card(item, is_kept, limits):
+def movie_card(item, is_kept, limits, server):
     first = item["rows"][0]
     lines = list(item["cautions"])
     if item["verdict"] == "remove":
@@ -96,7 +118,7 @@ def movie_card(item, is_kept, limits):
         '<div class="table-wrap"><table><thead><tr><th>Version</th><th>Quality</th><th>Audio</th>'
         '<th class="num">Bitrate</th><th class="num">File size</th><th class="num">Measured</th>'
         "<th>Result</th></tr></thead><tbody>"
-        + "".join(version_row(item, row, limits) for row in item["rows"])
+        + "".join(version_row(item, row, limits, server) for row in item["rows"])
         + "</tbody></table></div></section>"
     )
 
@@ -105,10 +127,14 @@ def install(app):
     @app.get("/duplicates")
     def duplicates_page(request: Request):
         job, rows = inventory.load()
+        server = locate.server(request.url.hostname)
+        remove = "remove a file in Plex or on the server"
+        if all(server):
+            remove = "select Open folder and delete the file in Unraid"
         heading = (
             '<h1>Duplicates</h1><p class="finding">Movies you have in more than one version, with '
-            "the highest quality one marked. RipAudit cannot change your media, so remove a file "
-            "in Plex or on the server, then scan again.</p>"
+            f"the highest quality one marked. RipAudit cannot change your media, so {remove}, "
+            "then scan again.</p>"
         )
         if job is None:
             return web.page(heading + '<p class="empty">No full scan has completed yet.</p>')
@@ -119,6 +145,11 @@ def install(app):
         shown = [item for item in found if show or item["signature"] not in done]
         ready = [item for item in shown if item["verdict"] == "remove"]
         space = sum(quality.whole(row.get("bytes")) for item in ready for row, _r in item["lower"])
+        if found and locate.on_unraid() and not all(server):
+            heading += (
+                '<p class="meta">To get a link to each folder, enter the '
+                '<a href="/settings#files">media folder on Unraid</a>.</p>'
+            )
         content = heading + '<div class="counts">'
         for label, value in (
             ("Movies with extra versions", len(shown)),
@@ -139,11 +170,13 @@ def install(app):
         if not shown:
             content += '<p class="empty">No movies with extra versions in this view.</p>'
         limits = preferences.load()["thresholds"]
-        content += "".join(movie_card(item, item["signature"] in done, limits) for item in shown)
+        content += "".join(
+            movie_card(item, item["signature"] in done, limits, server) for item in shown
+        )
         if shown:
             content += (
                 '<p class="finding">Quality is judged by resolution, then HDR, then compression, '
-                "then audio, as FFprobe reports them. It cannot detect an upscaled picture.</p>"
+                "then audio. The details come from Plex. They cannot reveal an upscaled picture.</p>"
             )
         return web.page(content)
 

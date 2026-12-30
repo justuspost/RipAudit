@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+- Each version on the Duplicates page has an Open folder link. It opens the movie's folder in the Unraid file manager, where you can delete the file. RipAudit still cannot change or delete media.
+- The media folder on Unraid is found automatically when it is a user share. You can set it under Settings > Files.
+- Quality now comes from the details Plex stores for each movie, the same source Kometa uses. Movies with more than one version are filled in within a minute of updating, without a scan. A scan no longer has to read every file again to get it.
+- A file that is too short or too long now shows the length it is expected to be.
+
 ## 0.5.0
 
 The first scan after this update reads every file again, once, to collect its quality.

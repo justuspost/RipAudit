@@ -6,9 +6,11 @@ import uuid
 
 import connections
 import engine
+import inventory
 import job_store as store
 import notify
 import paths
+import quality
 import validations
 
 log = logging.getLogger("ripaudit")
@@ -61,12 +63,12 @@ def persist(job_id, row):
         db.execute("UPDATE jobs SET completed=completed+1 WHERE id=?", (job_id,))
 
 
-def measure_files(row, names):
+def measure_files(row, names, known=None):
     """Fill a row from FFprobe. A multi-part version is the sum of its files."""
     try:
         if not names or not all(names):
             raise RuntimeError("NO_FILE_PATH")
-        parts = [(name, engine.probe(name)) for name in names]
+        parts = [(name, engine.probe(name, need_quality=known is None)) for name in names]
     except RuntimeError as error:
         row["note"] = str(error)
     except OSError as error:
@@ -85,7 +87,7 @@ def measure_files(row, names):
             video=" ".join(filter(None, (first["video"], first["size"]))),
             audio=first["audio"],
             subtitles=first["subtitles"],
-            quality=first["quality"],
+            quality=quality.combine(known, first.get("quality")),
             bytes=sum(part["bytes"] for _name, part in parts),
         )
         return True
@@ -111,7 +113,7 @@ def measure(movie, media, version, library=""):
         "file_fingerprint": "",
         "note": "",
     }
-    measured = measure_files(row, names)
+    measured = measure_files(row, names, quality.from_plex(media))
     try:
         movie_id, minutes, method = engine.expected_runtime(movie)
         row.update(tmdb_id=movie_id, expected_minutes=minutes or "", matched_by=method)
@@ -256,6 +258,56 @@ def scan(job_id):
                 return "cancelled"
             save(measure_unindexed(name))
     return "completed"
+
+
+def fill_quality():
+    """Ask Plex for the quality of saved duplicates that have none, without a scan.
+
+    Returns False when it should be tried again.
+    """
+    if not scan_lock.acquire(blocking=False):
+        return False
+    try:
+        job, rows = inventory.load()
+        missing = {
+            row["identity"]
+            for versions in quality.group(rows)
+            for row in versions
+            if not (row.get("quality") or {}).get("width")
+        }
+        if not missing:
+            return True
+        engine.reload_config()
+        with store.connect() as db:
+            saved = db.execute(
+                "SELECT id, payload FROM results WHERE job_id=?", (job["id"],)
+            ).fetchall()
+        movies = {}
+        for item in saved:
+            row = inventory.decode(item["payload"])
+            if validations.identity(row) not in missing:
+                continue
+            key = int(row["rating_key"])
+            if key not in movies:
+                movies[key] = engine.plex_get(f"/library/metadata/{key}").findall("Video/Media")
+            for media in movies[key]:
+                parts = media.findall("Part")
+                names = [engine.local_path(part.get("file", "")) for part in parts]
+                facts = quality.from_plex(media)
+                if facts and " | ".join(names) == row.get("files"):
+                    row["quality"] = facts
+                    row["bytes"] = sum(quality.whole(part.get("size")) for part in parts)
+                    with store.connect() as db:
+                        db.execute(
+                            "UPDATE results SET payload=? WHERE id=?", (json.dumps(row), item["id"])
+                        )
+                    break
+        return True
+    except connections.RemoteError as error:
+        log.warning("Could not get the quality of duplicates from Plex: %s", error)
+        return False
+    finally:
+        scan_lock.release()
 
 
 def run_job(job_id):
