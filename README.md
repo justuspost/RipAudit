@@ -23,7 +23,9 @@ docker run -d \
   ghcr.io/justuspost/ripaudit:latest
 ```
 
-Open port 8787. The first page asks for a setup token, which is in `config/setup-token`. You also need your Plex URL and token, the ID of each movie library, and a free TMDB API Read Access Token.
+Open port 8787. The first page asks for your Plex URL and token, the ID of each movie library, and a free TMDB API Read Access Token.
+
+There is no password. Anyone on your network can open RipAudit, so do not forward its port to the internet.
 
 If Plex shows a different path for the same file, add a path mapping under Settings > Files.
 
@@ -31,7 +33,7 @@ If Plex shows a different path for the same file, add a path mapping under Setti
 
 `latest` is always the newest release. On Unraid, use **Check for Updates** and **Apply Update**, the same as any other container. With Docker, pull the image and create the container again with the same folders.
 
-Settings, results, checks and sign-ins are in `/config` and `/state`, so they are kept. Before a release changes the database, RipAudit saves a copy beside it, named `ripaudit.sqlite3.before-v1-<time>.bak`. A scan that an update interrupts starts again by itself.
+Settings, results and checks are in `/config` and `/state`, so they are kept. Before a release changes the database, RipAudit saves a copy beside it, named `ripaudit.sqlite3.before-v1-<time>.bak`. A scan that an update interrupts starts again by itself.
 
 To go back, set the image to an earlier version, such as `ghcr.io/justuspost/ripaudit:0.2.3`.
 
@@ -41,10 +43,11 @@ To go back, set the image to an earlier version, such as `ghcr.io/justuspost/rip
 |---|---|
 | Gaps | Files that may be incomplete, largest gap first, then files that run long. Marking a file good to go hides it here. |
 | Inventory | Every result, including the ones that match. |
+| Duplicates | Movies you have in more than one version, with the highest quality one marked. |
 | Not found | No runtime on TMDB, or a movie file Plex has not added. No file is missing. |
 | Errors | Files that could not be read, files still settling, and failed lookups. |
 | Scans | Start a scan, set the timer, and see earlier scans. |
-| Settings | Connections, runtime limits, path mappings, notifications and password. |
+| Settings | Connections, runtime limits, path mappings and notifications. |
 
 Select a title for its details. There you can add a note to a check, enter the runtime from the disc case, correct a wrong TMDB match, or measure the file again.
 
@@ -61,6 +64,14 @@ A good to go check belongs to one exact file. If the file changes, it returns to
 
 If the media folder is empty, or most files are missing, the scan fails and the earlier results are kept.
 
+## How duplicates are compared
+
+Versions of a movie are matched by TMDB ID, so copies in different Plex libraries are found too. They are ranked by resolution, then HDR, then compression, then Dolby Vision, then the best audio track.
+
+The page says to check first when the best version may be incomplete, runs a different length, is a different edition or 3D, is much more compressed, or lacks an audio or subtitle language the other one has. RipAudit reads what the file reports, so it cannot detect an upscaled picture.
+
+RipAudit never deletes anything. Remove the file in Plex or on the server, then scan again. Select **Keep all versions** to hide a movie you want in more than one version.
+
 ## Settings from the container
 
 | Variable | Default | Use |
@@ -68,7 +79,6 @@ If the media folder is empty, or most files are missing, the scan fails and the 
 | `PUID`, `PGID` | `99`, `100` | The user and group that run RipAudit. They must be able to read your media. |
 | `TZ` | `America/Chicago` | Time zone for the pages and the daily summary. |
 | `RIPAUDIT_PORT` | `8787` | Port inside the container. |
-| `RIPAUDIT_SECURE_COOKIE` | off | Set to `1` if you only open RipAudit over HTTPS. |
 | `RIPAUDIT_ACCESS_LOG` | off | Set to `1` to log each request. |
 
 ## Back up

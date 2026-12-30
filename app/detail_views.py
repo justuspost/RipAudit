@@ -6,6 +6,7 @@ import engine
 import inventory
 import job_store
 import preferences
+import quality
 import rules
 import validations
 import web
@@ -85,7 +86,9 @@ def file_panel(row, here):
     facts = (
         (f"<dt>Path</dt><dd><pre>{text(paths)}</pre></dd>" if paths else "")
         + fact("Library", row.get("library"))
+        + fact("Quality", quality.describe(row.get("quality")))
         + fact("Video", row.get("video"))
+        + fact("Best audio", ((row.get("quality") or {}).get("audio") or {}).get("label"))
         + fact("Audio languages", ", ".join(row.get("audio") or []))
         + fact("Subtitle languages", ", ".join(row.get("subtitles") or []))
         + fact("Length read from", row.get("duration_source"))
@@ -205,8 +208,6 @@ def detail(row, notice="", error="", status=200):
 
 
 def install(app):
-    signed_in = [Depends(web.require_login)]
-
     def lookup(identity):
         job, saved, row = inventory.find(identity)
         if saved is None:
@@ -216,7 +217,7 @@ def install(app):
     def done(identity, flag):
         return RedirectResponse(f"/item/{identity}?done={flag}", status_code=303)
 
-    @app.get("/item/{identity}", dependencies=signed_in)
+    @app.get("/item/{identity}")
     def item_page(identity: str, request: Request):
         _job, saved, row = inventory.find(identity)
         if saved is None:
@@ -231,7 +232,7 @@ def install(app):
             notice = "The good to go check was updated."
         return detail(row, notice)
 
-    @app.post("/item/{identity}/runtime", dependencies=signed_in)
+    @app.post("/item/{identity}/runtime")
     def save_runtime(identity: str, fields=Depends(web.signed_form)):
         _job, saved, row = lookup(identity)
         files = rules.files_key(saved)
@@ -259,7 +260,7 @@ def install(app):
             job_store.record(db, identity, "Disc runtime set", words, key)
         return done(identity, "runtime")
 
-    @app.post("/item/{identity}/match", dependencies=signed_in)
+    @app.post("/item/{identity}/match")
     def save_match(identity: str, fields=Depends(web.signed_form)):
         _job, saved, row = lookup(identity)
         key = str(saved.get("rating_key", ""))
@@ -290,7 +291,7 @@ def install(app):
             job_store.record(db, identity, "TMDB match set", words, key)
         return done(identity, "match")
 
-    @app.post("/item/{identity}/recheck", dependencies=signed_in)
+    @app.post("/item/{identity}/recheck")
     def recheck(identity: str, _fields=Depends(web.signed_form)):
         job, saved, row = lookup(identity)
         try:

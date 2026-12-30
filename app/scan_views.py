@@ -62,9 +62,7 @@ def saved_reports():
 
 
 def install(app):
-    signed_in = [Depends(web.require_login)]
-
-    @app.get("/jobs", dependencies=signed_in)
+    @app.get("/jobs")
     def jobs_page(request: Request):
         with job_store.connect() as db:
             jobs = db.execute("SELECT * FROM jobs ORDER BY created_at DESC LIMIT 30").fetchall()
@@ -100,7 +98,7 @@ def install(app):
             )
         return web.page(content + "</tbody></table></div>")
 
-    @app.post("/jobs/start", dependencies=signed_in)
+    @app.post("/jobs/start")
     def start_scan(_fields=Depends(web.signed_form)):
         if not settings_store.ready():
             return RedirectResponse("/jobs?error=setup", status_code=303)
@@ -110,7 +108,7 @@ def install(app):
             return RedirectResponse("/jobs?error=busy", status_code=303)
         return RedirectResponse("/jobs/" + job_id, status_code=303)
 
-    @app.post("/jobs/schedule", dependencies=signed_in)
+    @app.post("/jobs/schedule")
     def save_schedule(fields=Depends(web.signed_form)):
         try:
             schedule.save(schedule.parse_hours(fields.get("interval_hours")))
@@ -118,14 +116,14 @@ def install(app):
             return RedirectResponse("/jobs?timer=invalid", status_code=303)
         return RedirectResponse("/jobs?timer=saved", status_code=303)
 
-    @app.post("/jobs/{job_id}/cancel", dependencies=signed_in)
+    @app.post("/jobs/{job_id}/cancel")
     def cancel_scan(job_id: str, _fields=Depends(web.signed_form)):
         if not re.fullmatch(r"[0-9a-f]{32}", job_id):
             raise HTTPException(status_code=404)
         worker.cancel_job(job_id)
         return RedirectResponse("/jobs/" + job_id, status_code=303)
 
-    @app.get("/jobs/{job_id}", dependencies=signed_in)
+    @app.get("/jobs/{job_id}")
     def job_detail(job_id: str):
         with job_store.connect() as db:
             job = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
@@ -175,7 +173,7 @@ def install(app):
             )
         return web.page(content + "</tbody></table></div>")
 
-    @app.get("/reports", dependencies=signed_in)
+    @app.get("/reports")
     def reports_page():
         content = (
             '<h1>Reports</h1><p class="finding">Export the current inventory, or open CSV '
@@ -205,7 +203,7 @@ def install(app):
         )
         return web.page(content + f"<ul>{links}</ul>")
 
-    @app.get("/reports/{name}", dependencies=signed_in)
+    @app.get("/reports/{name}")
     def download_report(name: str):
         if not re.fullmatch(r"(audit|exceptions)-\d{8}-\d{6}\.csv", name):
             raise HTTPException(status_code=404)

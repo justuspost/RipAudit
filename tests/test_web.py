@@ -6,9 +6,7 @@ import re
 import unittest
 from html.parser import HTMLParser
 
-import auth_store
 import inventory
-import job_store
 import labels
 import main
 import preferences
@@ -50,7 +48,7 @@ class WebTests(support.AppCase):
     def setUp(self):
         super().setUp()
         self.scan()
-        self.sign_in()
+        self.open()
 
     def page(self, path, status=200):
         reply = self.client.get(path)
@@ -67,7 +65,16 @@ class WebTests(support.AppCase):
 
     def test_every_page_renders(self):
         job = inventory.load()[0]["id"]
-        paths = ["/", "/inventory", "/not-found", "/errors", "/jobs", "/reports", "/settings"]
+        paths = [
+            "/",
+            "/inventory",
+            "/duplicates",
+            "/not-found",
+            "/errors",
+            "/jobs",
+            "/reports",
+            "/settings",
+        ]
         paths += [f"/jobs/{job}", "/?show_validated=1", "/inventory?page=99", "/inventory?page=x"]
         paths += [f"/inventory?sort={key}" for key in ("title", "year", "added", "short", "long")]
         paths += [f"/item/{row['identity']}" for row in inventory.load()[1]]
@@ -219,71 +226,50 @@ class WebTests(support.AppCase):
 
 
 class SecurityTests(support.AppCase):
-    def test_everything_needs_a_sign_in(self):
-        auth_store.save_password(support.PASSWORD)
-        client = TestClient(main.app, follow_redirects=False)
-        public = {"/health", "/setup", "/login", "/static"}
-        for route in main.app.routes:
-            if route.path in public:
-                continue
-            path = re.sub(r"\{.*?\}", "0", route.path)
-            for method in route.methods:
-                with self.subTest(path=path, method=method):
-                    reply = client.request(method, path)
-                    self.assertEqual(reply.status_code, 303)
-                    self.assertTrue(reply.headers["location"].startswith("/login"))
-        basic = client.get("/", auth=("admin", support.PASSWORD))
-        self.assertEqual(basic.status_code, 303)
+    def test_there_is_no_sign_in(self):
+        self.open()
+        self.assertEqual(self.client.get("/").status_code, 200)
+        self.assertNotIn("set-cookie", self.client.get("/").headers)
+        for path in ("/login", "/setup"):
+            self.assertEqual(self.client.get(path).headers["location"], "/")
 
-    def test_forms_need_their_token(self):
-        self.sign_in()
-        for path in ("/jobs/start", "/settings/save", "/logout", "/validations"):
-            self.assertEqual(self.client.post(path, data={"token": "x"}).status_code, 403)
-        reply = self.client.post("/login", headers={"Sec-Fetch-Site": "cross-site"})
-        self.assertEqual(reply.status_code, 403)
+    def test_an_old_password_file_is_ignored_and_kept(self):
+        old = support.BASE / "config" / "web-auth.json"
+        old.write_text("{}")
+        self.assertEqual(self.open().get("/").status_code, 200)
+        self.assertTrue(old.exists())
 
-    def test_session_survives_a_restart_and_ends_on_sign_out(self):
-        self.sign_in()
-        cookie = self.client.cookies["ripaudit_session"]
-        with job_store.connect() as db:
-            stored = db.execute("SELECT token_hash FROM sessions").fetchone()[0]
-        self.assertNotIn(cookie, stored)
-        job_store.initialize()
-        again = TestClient(main.app, cookies={"ripaudit_session": cookie}, follow_redirects=False)
-        self.assertEqual(again.get("/").status_code, 200)
-        self.post("/logout")
-        self.assertEqual(again.get("/").status_code, 303)
+    def test_every_form_needs_its_token(self):
+        self.open()
+        paths = [r.path for r in main.app.routes if "POST" in getattr(r, "methods", ())]
+        self.assertGreater(len(paths), 10)
+        for path in paths:
+            with self.subTest(path=path):
+                reply = self.client.post(re.sub(r"\{.*?\}", "0", path), data={"token": "x"})
+                self.assertEqual(reply.status_code, 403)
+        reply = self.post("/jobs/schedule", interval_hours="5")
+        self.assertEqual(reply.status_code, 303)
+        self.client.headers["Sec-Fetch-Site"] = "cross-site"
+        self.assertEqual(self.post("/jobs/schedule", interval_hours="6").status_code, 403)
 
-    def test_cookie_and_headers(self):
-        self.sign_in()
-        reply = self.client.post("/login", data={"username": "admin", "password": support.PASSWORD})
-        for part in ("HttpOnly", "SameSite=lax"):
-            self.assertIn(part, reply.headers["set-cookie"])
+    def test_an_open_page_still_works_after_a_restart(self):
+        token = web.form_token()
+        web.form_key = ""
+        self.assertEqual(web.form_token(), token)
+
+    def test_the_stored_plex_token_stays_with_its_server(self):
+        self.open()
+        fields = {"plex_url": "http://other.test:32400", "library_ids": "1"}
+        reply = self.post("/settings/save", **fields)
+        self.assertIn("Enter the Plex token again", reply.text)
+        self.assertEqual(settings_store.load()["plex_url"], self.url)
+        self.assertEqual(self.post("/settings/save", plex_token="n", **fields).status_code, 303)
+
+    def test_headers(self):
+        self.open()
         page = self.client.get("/")
         self.assertIn("default-src 'none'", page.headers["content-security-policy"])
         self.assertEqual(page.headers["x-content-type-options"], "nosniff")
-
-    def test_repeated_failures_are_locked_out(self):
-        auth_store.save_password(support.PASSWORD)
-        client = TestClient(main.app)
-        for _ in range(auth_store.MAX_FAILURES):
-            reply = client.post("/login", data={"username": "admin", "password": "wrong"})
-            self.assertEqual(reply.status_code, 401)
-        reply = client.post("/login", data={"username": "admin", "password": support.PASSWORD})
-        self.assertEqual(reply.status_code, 429)
-
-    def test_password_change(self):
-        self.sign_in()
-        other = self.client.cookies["ripaudit_session"]
-        new = "another long password"
-        fields = {"new_password": new, "confirm_password": new}
-        reply = self.post("/settings/password", current_password="wrong", **fields)
-        self.assertEqual(reply.status_code, 422)
-        reply = self.post("/settings/password", current_password=support.PASSWORD, **fields)
-        self.assertEqual(reply.status_code, 303)
-        self.assertEqual(self.client.get("/").status_code, 200)
-        self.assertFalse(auth_store.session_valid(other))
-        self.assertTrue(auth_store.verify("admin", new))
 
     def test_redirects_stay_on_this_site(self):
         for value in (
@@ -298,32 +284,21 @@ class SecurityTests(support.AppCase):
             self.assertEqual(web.safe_next(value), "/")
         self.assertEqual(web.safe_next("/inventory?q=a b&page=2"), "/inventory?q=a+b&page=2")
 
-    def test_setup(self):
-        client = TestClient(main.app, follow_redirects=False)
-        self.assertEqual(client.get("/").headers["location"], "/setup")
-        self.assertEqual(client.get("/login").headers["location"], "/setup")
-        self.assertEqual(client.get("/setup").status_code, 200)
-        token = (support.BASE / "config" / "setup-token").read_text().strip()
-        self.assertNotIn(token, client.get("/setup").text)
-        fields = {
-            "setup_token": "wrong",
-            "password": "short",
-            "confirm_password": "short",
-            "plex_url": self.url,
-            "library_ids": "1",
-            "plex_token": "a",
-            "tmdb_token": "b",
-        }
-        self.assertIn("setup token is not correct", client.post("/setup", data=fields).text)
-        fields["setup_token"] = token
-        self.assertIn("at least 12", client.post("/setup", data=fields).text)
-        fields.update(password=support.PASSWORD, confirm_password=support.PASSWORD)
-        reply = client.post("/setup", data=fields)
-        self.assertEqual(reply.headers["location"], "/settings?done=setup")
-        self.assertEqual(client.get("/settings?done=setup").status_code, 200)
+    def test_first_run(self):
+        (support.BASE / "config" / "config.json").unlink()
+        self.open()
+        self.assertEqual(self.client.get("/").headers["location"], "/settings?done=setup")
+        self.assertIn("details to start", self.client.get("/settings?done=setup").text)
+        fields = {"plex_url": self.url, "library_ids": "1", "plex_token": "a"}
+        self.assertIn("Enter the TMDB token", self.post("/settings/save", **fields).text)
+        reply = self.post("/settings/save", tmdb_token="b", **fields)
+        self.assertEqual(reply.status_code, 303)
         self.assertEqual(schedule.load()["interval_hours"], 6)
-        self.assertEqual(client.get("/setup").status_code, 404)
-        self.assertFalse((support.BASE / "config" / "setup-token").exists())
+
+    def test_saving_settings_leaves_a_timer_that_was_never_set_off(self):
+        self.open()
+        self.post("/settings/save", plex_url=self.url, library_ids="1")
+        self.assertEqual(schedule.load()["interval_hours"], 0)
 
     def test_health_reports_a_broken_database(self):
         client = TestClient(main.app)

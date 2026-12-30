@@ -1,23 +1,21 @@
-"""Page shell, sessions and form handling shared by every page."""
+"""Page shell and form handling shared by every page."""
 
 import json
-import os
 import secrets
 from contextvars import ContextVar
 from datetime import datetime
 from html import escape
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 
-import auth_store
 import inventory
+import job_store
 from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse
 from version import VERSION
 
-COOKIE = "ripaudit_session"
 FORM_LIMIT = 65536
 current_path = ContextVar("current_path", default="/")
-current_session = ContextVar("current_session", default="")
+form_key = ""
 NO_STORE = {"Cache-Control": "no-store"}
 HEADERS = {
     "Content-Security-Policy": (
@@ -38,14 +36,6 @@ MARK = (
 )
 
 
-class SetupRequired(Exception):
-    pass
-
-
-class LoginRequired(Exception):
-    pass
-
-
 def text(value):
     if value is None:
         return ""
@@ -62,28 +52,22 @@ def when(value):
         return ""
 
 
-def require_login(request: Request):
-    if not auth_store.ready():
-        raise SetupRequired()
-    if not auth_store.session_valid(request.cookies.get(COOKIE, "")):
-        raise LoginRequired()
+def form_token():
+    """Proof that a form came from a RipAudit page, not from another website.
 
-
-def set_session(response, token):
-    # The database decides when a session ends, so the cookie outlives it.
-    response.set_cookie(
-        COOKIE,
-        token,
-        max_age=400 * 86400,
-        httponly=True,
-        samesite="lax",
-        secure=os.environ.get("RIPAUDIT_SECURE_COOKIE") == "1",
-    )
+    It is saved, so a page left open still works after an update.
+    """
+    global form_key
+    if not form_key:
+        form_key = job_store.get("form_key", "")
+    if not form_key:
+        form_key = secrets.token_urlsafe(32)
+        job_store.put("form_key", form_key)
+    return form_key
 
 
 def csrf_field():
-    token = auth_store.form_token(current_session.get())
-    return f'<input type="hidden" name="token" value="{token}">'
+    return f'<input type="hidden" name="token" value="{form_token()}">'
 
 
 class Fields:
@@ -110,8 +94,7 @@ async def read_form(request):
 async def signed_form(request: Request):
     """Dependency for every form that changes something."""
     fields = await read_form(request)
-    expected = auth_store.form_token(request.cookies.get(COOKIE, ""))
-    if not secrets.compare_digest(fields.raw("token").encode(), expected.encode()):
+    if not secrets.compare_digest(fields.raw("token").encode(), form_token().encode()):
         raise HTTPException(status_code=403, detail="Reload the page and try again.")
     return fields
 
@@ -181,6 +164,7 @@ def page(content, navigation=True, status=200, gaps=False):
         '<div class="nav-group"><p class="nav-label">Review</p><nav aria-label="Review">'
         + nav_link("/", "Gaps", gaps)
         + nav_link("/inventory", "Inventory")
+        + nav_link("/duplicates", "Duplicates")
         + nav_link("/not-found", "Not found")
         + nav_link("/errors", "Errors")
         + '</nav></div><div class="nav-group"><p class="nav-label">Library</p>'
@@ -189,9 +173,6 @@ def page(content, navigation=True, status=200, gaps=False):
         + nav_link("/reports", "Reports")
         + nav_link("/settings", "Settings")
         + "</nav></div>"
-        '<form class="sign-out" method="post" action="/logout">'
-        + csrf_field()
-        + '<button class="quiet" type="submit">Sign out</button></form>'
         f"<footer>RipAudit {text(VERSION)}. A runtime flag is not proof of an "
         "incomplete rip, and a match is not proof of a complete one.</footer></aside>"
         '<div class="workspace"><header class="top">'

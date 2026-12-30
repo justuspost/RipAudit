@@ -8,7 +8,6 @@ container settings are the ones from the Unraid template; only the network diffe
 that the container can reach the mock Plex and TMDB on this machine.
 """
 
-import http.cookiejar
 import json
 import os
 import re
@@ -56,11 +55,7 @@ def engine(*arguments, check=True):
 
 
 class Browser:
-    def __init__(self):
-        self.jar = http.cookiejar.CookieJar()
-        self.http = urllib.request.build_opener(
-            urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(self.jar)
-        )
+    http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def get(self, path, **fields):
         data = urllib.parse.urlencode(fields).encode() if fields else None
@@ -70,11 +65,8 @@ class Browser:
         except urllib.error.HTTPError as error:
             return f"HTTP {error.code}: {error.read().decode()}"
 
-    def sign_in(self):
-        return self.get("/login", username="admin", password=PASSWORD)
-
     def post(self, path, **fields):
-        token = re.search(r'name="token" value="([0-9a-f]+)"', self.get("/settings"))[1]
+        token = re.search(r'name="token" value="([^"]+)"', self.get("/settings"))[1]
         return self.get(path, token=token, **fields)
 
 
@@ -111,17 +103,18 @@ def shell(command):
 
 
 def set_up(plex):
-    token = shell("cat /config/setup-token")
-    return Browser().get(
-        "/setup",
-        setup_token=token,
-        password=PASSWORD,
-        confirm_password=PASSWORD,
-        plex_url=plex,
-        library_ids="1",
-        plex_token=mock_services.PLEX_TOKEN,
-        tmdb_token=mock_services.TMDB_TOKEN,
-    )
+    details = {
+        "plex_url": plex,
+        "library_ids": "1",
+        "plex_token": mock_services.PLEX_TOKEN,
+        "tmdb_token": mock_services.TMDB_TOKEN,
+    }
+    # Releases up to 0.3.0 asked for a setup token and a password.
+    token = shell("cat /config/setup-token 2>/dev/null || true")
+    if not token:
+        return Browser().post("/settings/save", **details)
+    secret = {"password": PASSWORD, "confirm_password": PASSWORD}
+    return Browser().get("/setup", setup_token=token, **secret, **details)
 
 
 def scan(browser):
@@ -168,8 +161,8 @@ def main():
             engine("exec", NAME, "python", "-c", SEED)
             print(f"Updated to {run(image, root, mock)}")
             check_user()
-            expect("keeps the password", "Open Gap" in browser.sign_in())
             home = browser.get("/")
+            expect("opens without a password", "Open Gap" in home, home)
             expect("keeps good to go checks", "Kept Check" not in home, home)
             expect("keeps the results", "Kept Check" in browser.get("/?show_validated=1"))
             copies = shell("ls /state | grep -c bak || true")
@@ -177,7 +170,8 @@ def main():
         else:
             print(f"Installed {run(image, root, mock)}")
             check_user()
-            expect("sets up", "Sign out" in (set_up(mock) + browser.sign_in()))
+            page = set_up(mock)
+            expect("sets up", "Settings saved" in page, page)
         for provider in ("plex", "tmdb"):
             page = browser.post("/settings/test", provider=provider)
             expect(f"connects to {provider}", "connection succeeded" in page, page)
@@ -187,7 +181,7 @@ def main():
         after = sorted((p.name, p.stat().st_mtime_ns) for p in (root / "media").rglob("*"))
         expect("leaves media unchanged", before == after)
         run(image, root, mock)
-        expect("stays signed in when recreated", "Copper Harbor" in browser.get("/"))
+        expect("keeps the results when recreated", "Copper Harbor" in browser.get("/"))
         start = time.time()
         engine("stop", "-t", "20", NAME)
         expect("stops cleanly", time.time() - start < 15, time.time() - start)

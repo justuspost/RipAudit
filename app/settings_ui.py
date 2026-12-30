@@ -4,7 +4,6 @@ import subprocess
 import sys
 from collections import Counter
 
-import auth_store
 import connections
 import inventory
 import job_store
@@ -17,18 +16,16 @@ import web
 import worker
 from audit_views import attachment
 from fastapi import Depends, Request
-from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse
 from version import VERSION
 from web import text
 
 DONE = {
-    "setup": ("connections", "Account created. Test Plex and TMDB, then start a scan."),
+    "setup": ("connections", "Enter your Plex and TMDB details to start."),
     "connections": ("connections", "Settings saved. The next scan uses them."),
     "limits": ("limits", "Limits saved. Results are updated now, without another scan."),
     "files": ("files", "File settings saved. The next scan uses them."),
     "notify": ("notify", "Notification settings saved."),
-    "password": ("password", "Password changed. Other devices were signed out."),
 }
 LIMITS = (("short", "Too short"), ("long", "Too long"))
 
@@ -72,6 +69,9 @@ def connection_fields():
     def stored(name):
         return "Configured" if current.get(name + "_configured") else "Not configured"
 
+    def replace(name):
+        return "Replacement " if current.get(name + "_configured") else ""
+
     busy = worker.scan_lock.locked()
     waiting = (
         '<p class="status-line">A scan is running. These can be changed when it finishes.</p>'
@@ -84,10 +84,10 @@ def connection_fields():
         <label>Movie library IDs<input name="library_ids" required
           value="{text(", ".join(current["library_ids"]))}"></label>
         <p class="status-line">Plex token: {stored("plex_token")}</p>
-        <label>Replacement Plex token
+        <label>{replace("plex_token")}Plex token
           <input name="plex_token" type="password" autocomplete="new-password"></label>
         <p class="status-line">TMDB token: {stored("tmdb_token")}</p>
-        <label>Replacement TMDB token
+        <label>{replace("tmdb_token")}TMDB token
           <input name="tmdb_token" type="password" autocomplete="new-password"></label>
         <button class="primary" type="submit">Save settings</button></fieldset>"""
 
@@ -151,13 +151,6 @@ def notify_fields(chosen):
             send a test</button></div>"""
 
 
-LOGIN_FIELDS = """<label>Current password<input name="current_password" type="password"
-          autocomplete="current-password" required></label>
-        <label>New password<input name="new_password" type="password"
-          autocomplete="new-password" required></label>
-        <label>Confirm new password<input name="confirm_password" type="password"
-          autocomplete="new-password" required></label>
-        <button class="primary" type="submit">Change password</button>"""
 ABOUT = """<p class="status-line">The host port is set in the Unraid container settings.
           Updates install the same way as your other containers.</p>
         <p class="status-line"><a href="/diagnostics.json">Download diagnostics</a> for a
@@ -183,8 +176,8 @@ def settings_page(messages=None, status=200):
         (
             "connections",
             "Plex and TMDB",
-            "Blank token fields keep the stored credential. Tokens are never sent back to "
-            "the browser.",
+            "Blank token fields keep the stored token. Tokens are never sent back to the "
+            "browser. A new Plex URL needs the Plex token again.",
             connection_fields(),
             "/settings/save",
         ),
@@ -219,13 +212,6 @@ def settings_page(messages=None, status=200):
             "fail. Files already listed when you turn this on are not sent.",
             notify_fields(prefs["notify"]),
             "/settings/notify",
-        ),
-        (
-            "password",
-            "Password",
-            f"The username stays admin. Use {auth_store.MINIMUM_LENGTH} characters or more.",
-            LOGIN_FIELDS,
-            "/settings/password",
         ),
         (
             "about",
@@ -320,8 +306,6 @@ def store_notify(fields):
 
 
 def install(app):
-    signed_in = [Depends(web.require_login)]
-
     def saved(name):
         return RedirectResponse(f"/settings?done={name}#{name}", status_code=303)
 
@@ -330,29 +314,39 @@ def install(app):
             error = "RipAudit cannot write to /config. Check its permissions."
         return settings_page({name: (str(error), True)}, 422)
 
-    @app.get("/settings", dependencies=signed_in)
+    @app.get("/settings")
     def show_settings(request: Request):
         done = DONE.get(request.query_params.get("done", ""))
         return settings_page({done[0]: (done[1], False)} if done else {})
 
-    @app.get("/diagnostics.json", dependencies=signed_in)
+    @app.get("/diagnostics.json")
     def download_diagnostics():
         body = json.dumps(diagnostics(), indent=2)
         return attachment(body, "application/json", "ripaudit-diagnostics.json")
 
-    @app.post("/settings/save", dependencies=signed_in)
+    @app.post("/settings/save")
     def save_settings(fields=Depends(web.signed_form)):
         if not worker.scan_lock.acquire(blocking=False):
             return refused("connections", "A scan is running. Try again when it finishes.")
         try:
             current = {"plex_token": "", "tmdb_token": ""}
-            if settings_store.ready():
+            first = not settings_store.ready()
+            if not first:
                 current = settings_store.load()
-            current["plex_url"] = fields.get("plex_url")
+            url = fields.get("plex_url")
+            moved = not first and url.rstrip("/") != current["plex_url"].rstrip("/")
+            current["plex_url"] = url
             current["library_ids"] = settings_store.parse_libraries(fields.get("library_ids"))
             for name in ("plex_token", "tmdb_token"):
                 current[name] = fields.get(name) or current[name]
+            settings_store.validate(current)
+            # Anyone on the network can open this page. The stored token must
+            # not be sent to a server they enter.
+            if moved and not fields.get("plex_token"):
+                raise ValueError("Enter the Plex token again when you change the Plex URL.")
             settings_store.save(current)
+            if first and not schedule.configured():
+                schedule.save(schedule.NEW_INSTALL_HOURS)
             problem = None
         except (ValueError, OSError) as error:
             problem = error
@@ -360,7 +354,7 @@ def install(app):
             worker.scan_lock.release()
         return refused("connections", problem) if problem else saved("connections")
 
-    @app.post("/settings/test", dependencies=signed_in)
+    @app.post("/settings/test")
     def test_settings(fields=Depends(web.signed_form)):
         provider = fields.get("provider")
         test = {"plex": connections.test_plex, "tmdb": connections.test_tmdb}.get(provider)
@@ -374,7 +368,7 @@ def install(app):
             result = (f"Test failed. {error}", True)
         return settings_page({provider: result})
 
-    @app.post("/settings/limits", dependencies=signed_in)
+    @app.post("/settings/limits")
     def save_limits(fields=Depends(web.signed_form)):
         prefs = preferences.load()
         try:
@@ -385,7 +379,7 @@ def install(app):
             return refused("limits", error)
         return saved("limits")
 
-    @app.post("/settings/files", dependencies=signed_in)
+    @app.post("/settings/files")
     def save_files(fields=Depends(web.signed_form)):
         prefs = preferences.load()
         try:
@@ -399,7 +393,7 @@ def install(app):
             return refused("files", error)
         return saved("files")
 
-    @app.post("/settings/notify", dependencies=signed_in)
+    @app.post("/settings/notify")
     def save_notify(fields=Depends(web.signed_form)):
         try:
             store_notify(fields)
@@ -407,7 +401,7 @@ def install(app):
             return refused("notify", error)
         return saved("notify")
 
-    @app.post("/settings/notify-test", dependencies=signed_in)
+    @app.post("/settings/notify-test")
     def test_notify(fields=Depends(web.signed_form)):
         try:
             chosen = store_notify(fields)
@@ -419,24 +413,3 @@ def install(app):
         except (ValueError, OSError) as error:
             return refused("notify", error)
         return settings_page({"notify": ("Saved, and the test was sent.", False)})
-
-    @app.post("/settings/password", dependencies=signed_in)
-    async def change_password(request: Request, fields=Depends(web.signed_form)):
-        client = request.client.host if request.client else ""
-        new = fields.raw("new_password")
-        try:
-            if auth_store.blocked(client):
-                raise ValueError("Too many attempts. Wait five minutes.")
-            current = fields.raw("current_password")
-            if not await run_in_threadpool(auth_store.verify, "admin", current):
-                auth_store.failed(client)
-                raise ValueError("The current password is not correct.")
-            if new != fields.raw("confirm_password"):
-                raise ValueError("The two new passwords are different.")
-            await run_in_threadpool(auth_store.save_password, new)
-        except (ValueError, OSError) as error:
-            return refused("password", error)
-        auth_store.close_all_sessions()
-        response = saved("password")
-        web.set_session(response, auth_store.open_session())
-        return response

@@ -13,6 +13,7 @@ import connections
 import job_store
 import paths
 import preferences
+import quality
 import settings_store
 
 log = logging.getLogger("ripaudit")
@@ -167,6 +168,7 @@ def read_probe(output, messages=""):
         "size": f"{first['width']}x{first['height']}" if first.get("width") else "",
         "audio": languages(streams, "audio"),
         "subtitles": languages(streams, "subtitle"),
+        "quality": quality.read(streams, first, data.get("format") or {}),
     }
 
 
@@ -188,8 +190,10 @@ def probe(filename):
         saved = db.execute(
             "SELECT payload FROM probe_cache WHERE path=? AND fingerprint=?", (key, mark)
         ).fetchone()
-    if saved:
-        return {**json.loads(saved["payload"]), "mark": mark, "reused": True}
+    # Releases up to 0.4.0 did not save the quality, so those are read once more.
+    reused = json.loads(saved["payload"]) if saved else {}
+    if "quality" in reused:
+        return {**reused, "bytes": before.st_size, "mark": mark, "reused": True}
     try:
         result = subprocess.run(
             [
@@ -197,8 +201,10 @@ def probe(filename):
                 "-v",
                 "error",
                 "-show_entries",
-                "format=duration:stream=codec_type,codec_name,width,height,duration"
-                ":stream_tags=language,DURATION:stream_disposition=attached_pic",
+                "format=duration,bit_rate:stream=codec_type,codec_name,profile,width,height"
+                ",duration,bit_rate,channels,color_transfer"
+                ":stream_tags=language,DURATION,BPS,BPS-eng"
+                ":stream_disposition=attached_pic:stream_side_data=side_data_type",
                 "-of",
                 "json",
                 "-i",
@@ -227,7 +233,7 @@ def probe(filename):
             "probed_at=excluded.probed_at",
             (key, mark, json.dumps(measured), job_store.timestamp()),
         )
-    return {**measured, "mark": mark, "reused": False}
+    return {**measured, "bytes": before.st_size, "mark": mark, "reused": False}
 
 
 def fresh(value):
