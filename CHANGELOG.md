@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0
+
+The first scan after this update reads every file again, once, to collect its quality.
+
+- A Duplicates page shows each movie you have in more than one version, marks the highest quality one, and says why the others are lower.
+- It warns before you remove a file: when the better version may be incomplete, runs a different length, is a different edition, or lacks a language the other one has.
+- Movies with more than one version are marked in Gaps and Inventory. Exports include quality and file size.
+- RipAudit still cannot change or delete media.
+
 ## 0.4.0
 
 - Removed the password, the sign-in page and the setup token. RipAudit opens directly, so keep it on your own network.

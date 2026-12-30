@@ -164,6 +164,7 @@ def page(content, navigation=True, status=200, gaps=False):
         '<div class="nav-group"><p class="nav-label">Review</p><nav aria-label="Review">'
         + nav_link("/", "Gaps", gaps)
         + nav_link("/inventory", "Inventory")
+        + nav_link("/duplicates", "Duplicates")
         + nav_link("/not-found", "Not found")
         + nav_link("/errors", "Errors")
         + '</nav></div><div class="nav-group"><p class="nav-label">Library</p>'

@@ -7,6 +7,7 @@ from urllib.parse import urlencode
 
 import inventory
 import preferences
+import quality
 import settings_store
 import validations
 import web
@@ -59,6 +60,8 @@ FIELDS = (
     "short_by_minutes",
     "validated",
     "tmdb_id",
+    "quality",
+    "bytes",
     "video",
     "audio",
     "subtitles",
@@ -236,12 +239,17 @@ def subtitle(row):
         row.get("edition"),
         f"Version {version}" if version not in ("", "1") else "",
         row.get("library"),
-        row.get("video"),
+        quality.describe(row.get("quality")) or row.get("video"),
     )
     return " · ".join(text(part) for part in parts if part)
 
 
-def table(rows, section, filters, target, limits):
+def copies(rows):
+    """How many versions the movie behind each file has."""
+    return {row["identity"]: len(group) for group in quality.group(rows) for row in group}
+
+
+def table(rows, section, filters, target, limits, versions):
     content = (
         '<div class="table-wrap"><table><thead><tr><th>Title</th><th>Result</th>'
         '<th class="num">Measured</th><th class="num">Expected</th>'
@@ -259,7 +267,14 @@ def table(rows, section, filters, target, limits):
         content += (
             f'<tr><td class="title-cell"><a href="/item/{row["identity"]}"><strong>'
             f"{text(row.get('title') or 'Untitled')}</strong></a>"
-            f'<span class="sub">{subtitle(row)}</span>{runtime_bar(row)}</td>'
+            f'<span class="sub">{subtitle(row)}</span>'
+            + (
+                f'<a class="pill versions" href="/duplicates">{versions[row["identity"]]} '
+                "versions</a>"
+                if row["identity"] in versions
+                else ""
+            )
+            + f"{runtime_bar(row)}</td>"
             f"<td>{result_mark(row, limits)}</td>"
             + duration_cell(row.get("actual_minutes"), "Measured")
             + duration_cell(row.get("expected_minutes"), "Expected")
@@ -335,7 +350,7 @@ def view(request, section):
         content += '<p class="empty">No titles in this view.</p>'
         return web.page(content, gaps=open_short)
     limits = preferences.load()["thresholds"]
-    content += table(shown, section, filters, web.safe_next(here), limits)
+    content += table(shown, section, filters, web.safe_next(here), limits, copies(rows))
     content += f'<p class="pager"><span>{start + 1}–{start + len(shown)} of {len(selected)}</span>'
     for target, label, wanted in (
         (current - 1, "Previous", current > 1),
@@ -369,6 +384,7 @@ def exported(request):
     result = []
     for row in arrange([row for row in rows if filters.keep(row)], section, filters.sort):
         item = {key: row.get(key, "") for key in FIELDS}
+        item["quality"] = quality.describe(row.get("quality"))
         item["validated"] = "yes" if row["validated"] else "no"
         notes = (row["reason"], row.get("probe_warning"), note_words(row.get("note")))
         item["note"] = " ".join(filter(None, notes))

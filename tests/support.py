@@ -67,6 +67,7 @@ class AppCase(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.url = f"http://127.0.0.1:{server.server_port}"
         connections.TMDB = self.url + "/3"
+        web.form_key = ""
         job_store.initialize()
         settings_store.save(
             {

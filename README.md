@@ -43,6 +43,7 @@ To go back, set the image to an earlier version, such as `ghcr.io/justuspost/rip
 |---|---|
 | Gaps | Files that may be incomplete, largest gap first, then files that run long. Marking a file good to go hides it here. |
 | Inventory | Every result, including the ones that match. |
+| Duplicates | Movies you have in more than one version, with the highest quality one marked. |
 | Not found | No runtime on TMDB, or a movie file Plex has not added. No file is missing. |
 | Errors | Files that could not be read, files still settling, and failed lookups. |
 | Scans | Start a scan, set the timer, and see earlier scans. |
@@ -62,6 +63,14 @@ The smaller of the two limits applies, so a 24-minute film missing 4 minutes is 
 A good to go check belongs to one exact file. If the file changes, it returns to review.
 
 If the media folder is empty, or most files are missing, the scan fails and the earlier results are kept.
+
+## How duplicates are compared
+
+Versions of a movie are matched by TMDB ID, so copies in different Plex libraries are found too. They are ranked by resolution, then HDR, then compression, then Dolby Vision, then the best audio track.
+
+The page says to check first when the best version may be incomplete, runs a different length, is a different edition or 3D, is much more compressed, or lacks an audio or subtitle language the other one has. RipAudit reads what the file reports, so it cannot detect an upscaled picture.
+
+RipAudit never deletes anything. Remove the file in Plex or on the server, then scan again. Select **Keep all versions** to hide a movie you want in more than one version.
 
 ## Settings from the container
 

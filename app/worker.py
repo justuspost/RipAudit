@@ -85,6 +85,8 @@ def measure_files(row, names):
             video=" ".join(filter(None, (first["video"], first["size"]))),
             audio=first["audio"],
             subtitles=first["subtitles"],
+            quality=first["quality"],
+            bytes=sum(part["bytes"] for _name, part in parts),
         )
         return True
     row["status"] = "PENDING" if row["note"] == "RECENT_FILE_DEFERRED" else "FILE_CHECK_ERROR"

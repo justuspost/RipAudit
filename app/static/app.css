@@ -435,9 +435,22 @@ pre {
   td.num { text-align: left; }
   .facts { grid-template-columns: 1fr; gap: 2px; }
   .facts dd { margin-bottom: 8px; }
-  td.num::before {
+  td[data-label]::before {
     content: attr(data-label) " ";
     color: var(--faint);
   }
 }
 .top .menu-button { margin: 0 12px 0 0; }
+.pill.best { background: #202b10; color: var(--positive); }
+a.pill.versions { margin-top: 6px; text-decoration: none; background: #1b2530; color: #9cc8f5; }
+.movie { margin: 24px 0; padding: 18px; background: var(--surface); border-radius: 16px; }
+.movie .num, .movie [data-label="Audio"] { white-space: nowrap; }
+.movie h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.movie .sub { color: var(--muted); font-size: 12px; font-weight: 400; }
+.movie td > .sub { display: block; margin-top: 6px; }
+.movie-head { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.movie ul { margin: 6px 0 14px; padding-left: 18px; color: var(--muted); }
+.movie pre { margin: 4px 0 0; overflow-wrap: anywhere; }
+.verdict { margin: 4px 0 0; }
+.verdict.remove { color: var(--positive); }
+.verdict.check { color: var(--accent); }

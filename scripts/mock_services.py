@@ -31,6 +31,26 @@ MOVIES = [
 ]
 
 
+# A second, better copy of a movie: title, file name, picture size, audio layout
+HDR = "setparams=color_trc=smpte2084"
+BETTER = ("Northbound", "Northbound (2019) 2160p.mkv", "3840x1600", "5.1")
+
+
+def write_better(folder, minutes=95.8):
+    target = Path(folder) / "movies" / BETTER[1]
+    subprocess.run(
+        [
+            *("ffmpeg", "-v", "error", "-y"),
+            *("-f", "lavfi", "-i", f"color=black:s={BETTER[2]}:r=1/6,{HDR}"),
+            *("-f", "lavfi", "-i", f"anullsrc=cl={BETTER[3]}:r=8000"),
+            *("-t", str(minutes * 60), "-c:v", "mpeg4", "-metadata:s:v:0", "BPS-eng=50000000"),
+            *("-c:a", "flac", "-metadata:s:a:0", "language=eng", str(target)),
+        ],
+        check=True,
+    )
+    return target
+
+
 def write_media(folder):
     """Tiny real MKV files whose length is the measured runtime."""
     movies = Path(folder) / "movies"
@@ -71,6 +91,7 @@ class Services:
     def __init__(self, folder="/data/movies"):
         self.folder = folder
         self.movies = list(MOVIES)
+        self.versions = {}
         self.plex_down = False
         self.tmdb_down = False
         self.rate_limits = 0
@@ -80,12 +101,15 @@ class Services:
 
     def video(self, index, detail=False):
         title, year, tmdb, _expected, _actual, name = self.movies[index]
+        extra = self.versions.get(title)
+        path = quoteattr(f"{self.folder}/{extra}")
+        second = f'<Media id="{index}b"><Part file={path}/></Media>' if extra else ""
         guid = f'<Guid id="tmdb://{tmdb}"/>' if detail else ""
         return (
             f"<Video ratingKey={quoteattr(str(500 + index))} title={quoteattr(title)} "
             f'year="{year}" type="movie" addedAt="{1700000000 + index * 86400}">'
             f'<Media id="{index}"><Part file={quoteattr(self.folder + "/" + name)}/></Media>'
-            f"{guid}</Video>"
+            f"{second}{guid}</Video>"
         )
 
     def plex(self, path, query):

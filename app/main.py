@@ -5,6 +5,7 @@ from pathlib import Path
 
 import audit_views
 import detail_views
+import duplicate_views
 import job_store
 import scan_views
 import schedule
@@ -73,4 +74,5 @@ def old_page():
 scan_views.install(app)
 settings_ui.install(app)
 detail_views.install(app)
+duplicate_views.install(app)
 audit_views.install(app)

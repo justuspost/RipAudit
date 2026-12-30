@@ -6,6 +6,7 @@ import engine
 import inventory
 import job_store
 import preferences
+import quality
 import rules
 import validations
 import web
@@ -85,7 +86,9 @@ def file_panel(row, here):
     facts = (
         (f"<dt>Path</dt><dd><pre>{text(paths)}</pre></dd>" if paths else "")
         + fact("Library", row.get("library"))
+        + fact("Quality", quality.describe(row.get("quality")))
         + fact("Video", row.get("video"))
+        + fact("Best audio", ((row.get("quality") or {}).get("audio") or {}).get("label"))
         + fact("Audio languages", ", ".join(row.get("audio") or []))
         + fact("Subtitle languages", ", ".join(row.get("subtitles") or []))
         + fact("Length read from", row.get("duration_source"))

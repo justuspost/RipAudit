@@ -65,7 +65,16 @@ class WebTests(support.AppCase):
 
     def test_every_page_renders(self):
         job = inventory.load()[0]["id"]
-        paths = ["/", "/inventory", "/not-found", "/errors", "/jobs", "/reports", "/settings"]
+        paths = [
+            "/",
+            "/inventory",
+            "/duplicates",
+            "/not-found",
+            "/errors",
+            "/jobs",
+            "/reports",
+            "/settings",
+        ]
         paths += [f"/jobs/{job}", "/?show_validated=1", "/inventory?page=99", "/inventory?page=x"]
         paths += [f"/inventory?sort={key}" for key in ("title", "year", "added", "short", "long")]
         paths += [f"/item/{row['identity']}" for row in inventory.load()[1]]
